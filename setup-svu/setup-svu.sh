@@ -91,7 +91,7 @@ trap 'rm -rf "$DOWNLOAD"' EXIT
 BIN_DIR="${RUNNER_TEMP}/setup-svu/${VERSION}-${ARCH}"
 
 echo "Downloading $URL"
-curl -fsSL --proto '=https' --retry 3 -o "$DOWNLOAD/$ARCHIVE" "$URL"
+curl -fsSL --proto '=https' --retry 3 --retry-all-errors -o "$DOWNLOAD/$ARCHIVE" "$URL"
 if ! echo "$SHA256  $DOWNLOAD/$ARCHIVE" | sha256sum --check --strict --quiet -; then
 	fail "$ARCHIVE does not match the SHA-256 $SHA256. Nothing was installed."
 fi

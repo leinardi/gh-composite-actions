@@ -294,7 +294,7 @@ fi
 
 # fetch <url> <out> downloads one file, over HTTPS only.
 fetch() {
-	curl -fsSL --proto '=https' --tlsv1.2 --retry 3 -o "$2" "$1" || fail "could not download $1"
+	curl -fsSL --proto '=https' --tlsv1.2 --retry 3 --retry-all-errors -o "$2" "$1" || fail "could not download $1"
 }
 
 # verify_sha256 <dir> <file> <sha256> <source> checks a download against its published digest.
