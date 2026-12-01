@@ -47,10 +47,15 @@ while [ "$#" -gt 0 ]; do
 	case "$1" in
 	-o) out=$2; shift 2 ;;
 	--proto | --retry) shift 2 ;;
+	--retry-all-errors) retry_all=1; shift ;;
 	-*) shift ;;
 	*) url=$1; shift ;;
 	esac
 done
+if [ -z "${retry_all:-}" ]; then
+	echo "stub curl: called without --retry-all-errors" >&2
+	exit 98
+fi
 echo "$url" >>"$CURL_STUB_CALLS"
 if [ -z "${CURL_STUB_ARCHIVE:-}" ]; then
 	echo "curl: (22) The requested URL returned error: 404" >&2

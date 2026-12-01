@@ -123,6 +123,7 @@ out=""
 url=""
 proto=""
 retry=""
+retry_all=""
 while [ "$#" -gt 0 ]; do
 	case "$1" in
 	-o)
@@ -137,6 +138,10 @@ while [ "$#" -gt 0 ]; do
 		retry=$2
 		shift 2
 		;;
+	--retry-all-errors)
+		retry_all=1
+		shift
+		;;
 	--tlsv1.2 | -fsSL)
 		shift
 		;;
@@ -150,8 +155,8 @@ while [ "$#" -gt 0 ]; do
 		;;
 	esac
 done
-if [ "$proto" != "=https" ] || [ "$retry" != 3 ]; then
-	echo "stub curl: called without --proto '=https' --retry 3" >&2
+if [ "$proto" != "=https" ] || [ "$retry" != 3 ] || [ -z "$retry_all" ]; then
+	echo "stub curl: called without --proto '=https' --retry 3 --retry-all-errors" >&2
 	exit 98
 fi
 echo "$url" >>"$STUB_LOG"

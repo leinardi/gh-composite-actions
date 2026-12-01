@@ -70,9 +70,9 @@ in the Makefile.
   exit with an `::error::` message that says what was found and that nothing was changed.
 - Validate inputs before any API call or download; an input passed as an empty string does not
   silently become a default.
-- Downloads: `curl -fsSL --proto '=https' --retry 3`, `sha256sum --check --strict`, installed under
-  `RUNNER_TEMP` onto `GITHUB_PATH`, then a version check that must match the pin. No `sudo`, no
-  `go install`.
+- Downloads: `curl -fsSL --proto '=https' --retry 3 --retry-all-errors`,
+  `sha256sum --check --strict`, installed under `RUNNER_TEMP` onto `GITHUB_PATH`, then a version
+  check that must match the pin. No `sudo`, no `go install`.
 - An input, output or permission change is a contract change for every caller: update the
   action's README and the root README table, and use `feat`/`fix` (`!` when a caller breaks).
 - Every script change gets a test case that fails without it, and a `self-test-*` step when it

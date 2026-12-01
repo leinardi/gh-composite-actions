@@ -53,7 +53,7 @@ runs:
 
         work="$(mktemp -d "${RUNNER_TEMP}/setup-shellcheck.XXXXXX")"
         archive="${work}/shellcheck.tar.xz"
-        curl -fsSL --proto '=https' --retry 3 -o "${archive}" \
+        curl -fsSL --proto '=https' --retry 3 --retry-all-errors -o "${archive}" \
           "https://github.com/koalaman/shellcheck/releases/download/${SHELLCHECK_VERSION}/shellcheck-${SHELLCHECK_VERSION}.linux.x86_64.tar.xz"
         echo "${SHELLCHECK_SHA256}  ${archive}" | sha256sum --check --strict -
         tar -xJf "${archive}" -C "${work}"

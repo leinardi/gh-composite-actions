@@ -71,7 +71,7 @@ runs:
         work="$(mktemp -d "${RUNNER_TEMP}/setup-zigbuild.XXXXXX")"
 
         zig_archive="${work}/zig.tar.xz"
-        curl -fsSL --proto '=https' --retry 3 -o "${zig_archive}" \
+        curl -fsSL --proto '=https' --retry 3 --retry-all-errors -o "${zig_archive}" \
           "https://ziglang.org/download/${ZIG_VERSION}/zig-x86_64-linux-${ZIG_VERSION}.tar.xz"
         echo "${ZIG_SHA256}  ${zig_archive}" | sha256sum --check --strict -
         zig_dir="${work}/zig"
@@ -79,7 +79,7 @@ runs:
         tar -xJf "${zig_archive}" -C "${zig_dir}" --strip-components=1
 
         zigbuild_archive="${work}/cargo-zigbuild.tar.xz"
-        curl -fsSL --proto '=https' --retry 3 -o "${zigbuild_archive}" \
+        curl -fsSL --proto '=https' --retry 3 --retry-all-errors -o "${zigbuild_archive}" \
           "https://github.com/rust-cross/cargo-zigbuild/releases/download/v${CARGO_ZIGBUILD_VERSION}/cargo-zigbuild-x86_64-unknown-linux-musl.tar.xz"
         echo "${CARGO_ZIGBUILD_SHA256}  ${zigbuild_archive}" | sha256sum --check --strict -
         zigbuild_dir="${work}/cargo-zigbuild"
