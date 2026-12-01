@@ -34,7 +34,7 @@ jobs:
       contents: read
       pull-requests: read
       actions: read
-    uses: leinardi/gh-reusable-workflows/.github/workflows/dependabot-release.yaml@83b67e285a75505ff27d4ce827235335b8101527 # v1.6.1
+    uses: leinardi/gh-reusable-workflows/.github/workflows/dependabot-release.yaml@2635363c6cdbba761accc2a3d4a756787d1f911d # v1.8.0
 
   release:
     needs: dependabot
@@ -44,7 +44,7 @@ jobs:
       && (github.event_name == 'workflow_dispatch' || needs.dependabot.outputs.release == 'true')
     permissions:
       contents: write
-    uses: leinardi/gh-reusable-workflows/.github/workflows/simple-tag-and-release.yaml@83b67e285a75505ff27d4ce827235335b8101527 # v1.6.1
+    uses: leinardi/gh-reusable-workflows/.github/workflows/simple-tag-and-release.yaml@2635363c6cdbba761accc2a3d4a756787d1f911d # v1.8.0
     with:
       version: ${{ github.event_name == 'workflow_dispatch' && inputs.version || needs.dependabot.outputs.version }}
       dry_run: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run }}
