@@ -25,7 +25,11 @@
 #
 #   refresh.sh check
 #       Writes due=<n> to $GITHUB_OUTPUT: how many entries of IGNOREFILE expire within WINDOW_DAYS
-#       days (or already have). Fails on an entry without a valid expired_at.
+#       days (or already have), and keeps a copy of IGNOREFILE in RUNNER_TEMP that run reads, so
+#       nothing written into the checkout later (a tool installer) can change what is refreshed.
+#       Fails on an entry without a valid expired_at.
+#   refresh.sh validate
+#       Checks every input run reads, before anything is downloaded.
 #   refresh.sh run
 #       Scans every image in IMAGES with Trivy the way trivy-gate does, but without the ignore
 #       file, rewrites IGNOREFILE with refresh.py, and opens or updates a pull request with the
@@ -56,7 +60,8 @@ fail() {
 }
 
 mode="${1:-}"
-[[ $# -eq 1 && (${mode} == check || ${mode} == run) ]] || usage_error "usage: refresh.sh check|run."
+[[ $# -eq 1 && (${mode} == check || ${mode} == validate || ${mode} == run) ]] ||
+	usage_error "usage: refresh.sh check|validate|run."
 
 ignorefile="${IGNOREFILE-.trivyignore.yaml}"
 window="${WINDOW_DAYS-10}"
@@ -65,6 +70,10 @@ today="${TODAY:-$(date -u +%F)}"
 [[ -n ${ignorefile} ]] || usage_error "IGNOREFILE is empty."
 [[ ${window} =~ ^[0-9]+$ ]] || usage_error "WINDOW_DAYS '${window}' is not a whole number."
 [[ ${extend} =~ ^[0-9]+$ ]] || usage_error "EXTEND_DAYS '${extend}' is not a whole number."
+# Decimal, as refresh.py reads them: Bash would take 010 for octal 8.
+window=$((10#${window}))
+extend=$((10#${extend}))
+((window <= 3650 && extend <= 3650)) || usage_error "WINDOW_DAYS and EXTEND_DAYS must be at most 3650."
 # An extension inside the window plus a week is due again by the next weekly run.
 ((extend >= window + 7)) || usage_error \
 	"EXTEND_DAYS (${extend}) must be at least WINDOW_DAYS (${window}) plus 7, or the entries it extends are due again within a week."
@@ -73,15 +82,18 @@ output() {
 	[[ -z ${GITHUB_OUTPUT:-} ]] || echo "$1" >>"${GITHUB_OUTPUT}"
 }
 
-if [[ ! -f ${ignorefile} ]]; then
-	echo "No ${ignorefile}: nothing can expire."
-	output "due=0"
-	output "result=none"
-	exit 0
-fi
+snapshot="${RUNNER_TEMP:-${TMPDIR:-/tmp}}/trivyignore-refresh-input.yaml"
 
 if [[ ${mode} == check ]]; then
-	line="$("${python}" "${here}/refresh.py" check "${ignorefile}" "${today}" "${window}")" ||
+	rm -f "${snapshot}"
+	if [[ ! -f ${ignorefile} ]]; then
+		echo "No ${ignorefile}: nothing can expire."
+		output "due=0"
+		output "result=none"
+		exit 0
+	fi
+	cp "${ignorefile}" "${snapshot}"
+	line="$("${python}" "${here}/refresh.py" check "${snapshot}" "${today}" "${window}")" ||
 		fail "${ignorefile} has an entry without a valid expired_at (above). Nothing was changed."
 	due="${line#due=}"
 	[[ ${due} =~ ^[0-9]+$ ]] || fail "refresh.py check printed '${line}'. Nothing was changed."
@@ -129,6 +141,15 @@ if [[ ${dry_run} == false ]]; then
 	[[ -n ${commit_message} ]] || usage_error "COMMIT_MESSAGE is empty."
 fi
 command -v jq >/dev/null || fail "jq is not on PATH. Nothing was changed."
+if [[ ${mode} == validate ]]; then
+	# setup-trivy checks Trivy's repository out into the workspace's trivy/ and deletes it after:
+	# a directory of the caller's there would be replaced.
+	[[ ! -e ${GITHUB_WORKSPACE:-.}/trivy ]] || usage_error \
+		"${GITHUB_WORKSPACE:-.}/trivy exists, and setup-trivy would replace it with its own checkout."
+	echo "The inputs are valid."
+	exit 0
+fi
+[[ -f ${snapshot} ]] || fail "No copy of ${ignorefile} from the check step (${snapshot}). Nothing was changed."
 
 work="${RUNNER_TEMP:-${TMPDIR:-/tmp}}/trivyignore-refresh"
 rm -rf "${work}"
@@ -162,7 +183,7 @@ done
 
 refreshed="${work}/refreshed.yaml"
 summary="${work}/summary.md"
-"${python}" "${here}/refresh.py" apply "${ignorefile}" "${today}" "${window}" "${extend}" \
+"${python}" "${here}/refresh.py" apply "${snapshot}" "${today}" "${window}" "${extend}" \
 	"${refreshed}" "${summary}" "${reports[@]}" ||
 	fail "refresh.py could not refresh ${ignorefile} (above). Nothing was changed."
 
@@ -174,10 +195,10 @@ if [[ -n ${GITHUB_STEP_SUMMARY:-} ]]; then
 	} >>"${GITHUB_STEP_SUMMARY}"
 fi
 cat "${summary}"
-if cmp -s "${ignorefile}" "${refreshed}"; then
+if cmp -s "${snapshot}" "${refreshed}"; then
 	fail "The refresh left ${ignorefile} unchanged, yet entries are due. Nothing was changed."
 fi
-diff -u "${ignorefile}" "${refreshed}" || true
+diff -u --label "${ignorefile}" --label "${ignorefile} (refreshed)" "${snapshot}" "${refreshed}" || true
 
 if [[ ${dry_run} == true ]]; then
 	echo "Dry run: no pull request."
@@ -185,64 +206,89 @@ if [[ ${dry_run} == true ]]; then
 	exit 0
 fi
 
-# The pull request. The branch belongs to this action: it is reset to the commit the refresh read
-# (HEAD), unless an open pull request on it carries a commit someone else made.
+# The pull request. A commit of this action carries a Trivyignore-Refresh-Blob trailer naming the
+# blob it wrote. An open pull request is this action's when every commit carries one and the file
+# on its branch is the blob the last one names; then the refreshed file is committed on top, and
+# the contents API refuses the commit if the file changed since it was read. Any other open pull
+# request from the branch is left alone. Only a branch with no open pull request is reset, to the
+# commit the refresh read (HEAD).
 api() {
 	"${gh}" api -H "Accept: application/vnd.github+json" "$@"
 }
 head_sha="$(git rev-parse HEAD)" || fail "Not in a git checkout. Nothing was changed."
 blob="$(git rev-parse "HEAD:${ignorefile}")" || fail "${ignorefile} is not committed at HEAD. Nothing was changed."
+[[ "$(git hash-object "${snapshot}")" == "${blob}" ]] ||
+	fail "${ignorefile} in the checkout differs from HEAD's: the refresh would not be based on a commit. Nothing was changed."
+new_blob="$(git hash-object "${refreshed}")"
 owner="${REPOSITORY%%/*}"
-base="${BASE_BRANCH:-}"
-if [[ -z ${base} ]]; then
-	base="$(api "repos/${REPOSITORY}" --jq .default_branch)" ||
-		fail "Could not read ${REPOSITORY}'s default branch. Nothing was changed."
-fi
+default="$(api "repos/${REPOSITORY}" --jq .default_branch)" ||
+	fail "Could not read ${REPOSITORY}'s default branch. Nothing was changed."
+[[ -n ${default} ]] || fail "${REPOSITORY} has no default branch. Nothing was changed."
+base="${BASE_BRANCH:-${default}}"
+[[ ${branch} != "${base}" && ${branch} != "${default}" ]] ||
+	fail "BRANCH '${branch}' is the base or the default branch: the refresh only commits to a branch of its own. Nothing was changed."
 title="${commit_message%%$'\n'*}"
+trailer="Trivyignore-Refresh-Blob: ${new_blob}"
 
-pulls="$(api "repos/${REPOSITORY}/pulls?state=open&head=${owner}:${branch}&base=${base}")" ||
+pulls="$(api "repos/${REPOSITORY}/pulls?state=open&head=${owner}:${branch}&per_page=100")" ||
 	fail "Could not list the open pull requests from ${branch}. Nothing was changed."
-number="$(jq -r 'if type == "array" then (.[0].number // "") else error("not a list") end' <<<"${pulls}")" ||
+jq -e 'type == "array"' <<<"${pulls}" >/dev/null 2>&1 ||
 	fail "The pull request list is not a JSON list. Nothing was changed."
-if [[ -n ${number} ]]; then
+count="$(jq length <<<"${pulls}")"
+number=""
+left_alone() {
+	echo "::warning::$1 It is left as it is: review it, or close it to let the next run open a fresh one."
+	output "result=left-alone"
+	[[ -z ${number} ]] || output "pr-number=${number}"
+	exit 0
+}
+if ((count > 1)); then
+	left_alone "${count} open pull requests come from ${branch}."
+elif ((count == 1)); then
+	number="$(jq -r '.[0].number' <<<"${pulls}")"
+	[[ ${number} =~ ^[0-9]+$ ]] || fail "The open pull request has no number. Nothing was changed."
+	[[ "$(jq -r '.[0].base.ref' <<<"${pulls}")" == "${base}" ]] ||
+		left_alone "Pull request #${number} from ${branch} targets another base than ${base}."
 	commits="$(api "repos/${REPOSITORY}/pulls/${number}/commits?per_page=100")" ||
 		fail "Could not list pull request #${number}'s commits. Nothing was changed."
-	foreign="$(jq -r --arg title "${title}" '[.[] | select((.commit.message | split("\n")[0]) != $title)] | length' <<<"${commits}")" ||
-		fail "Pull request #${number}'s commits are not a JSON list. Nothing was changed."
-	if [[ ${foreign} != 0 ]]; then
-		echo "::warning::Pull request #${number} on ${branch} has commits this action did not make; it is left as it is. Review it, or close it to let the next run open a fresh one."
-		output "result=left-alone"
-		output "pr-number=${number}"
-		exit 0
-	fi
+	last="$(jq -r '
+		if type != "array" or length == 0 then error("not a list") else . end
+		| [.[] | .commit.message | [scan("(?m)^Trivyignore-Refresh-Blob: ([0-9a-f]{40})$")[0]] | last]
+		| if any(. == null) then "foreign" else last end
+	' <<<"${commits}")" || fail "Pull request #${number}'s commits are not a JSON list. Nothing was changed."
 	current="$(api "repos/${REPOSITORY}/contents/${ignorefile}?ref=${branch}" --jq .sha)" ||
 		fail "Could not read ${ignorefile} on ${branch}. Nothing was changed."
-	if [[ ${current} == "$(git hash-object "${refreshed}")" ]]; then
+	[[ ${last} != foreign && ${last} == "${current}" ]] ||
+		left_alone "Pull request #${number} on ${branch} has commits this action did not make."
+	if [[ ${current} == "${new_blob}" ]]; then
 		echo "Pull request #${number} already proposes this file."
 		output "result=up-to-date"
 		output "pr-number=${number}"
 		exit 0
 	fi
+	parent_blob="${current}"
+else
+	if api "repos/${REPOSITORY}/git/ref/heads/${branch}" >/dev/null 2>&1; then
+		api -X PATCH "repos/${REPOSITORY}/git/refs/heads/${branch}" -f sha="${head_sha}" -F force=true >/dev/null ||
+			fail "Could not reset ${branch} to ${head_sha}. Nothing was changed."
+	else
+		api -X POST "repos/${REPOSITORY}/git/refs" -f ref="refs/heads/${branch}" -f sha="${head_sha}" >/dev/null ||
+			fail "Could not create ${branch} at ${head_sha}. Nothing was changed."
+	fi
+	parent_blob="${blob}"
 fi
 
-if api "repos/${REPOSITORY}/git/ref/heads/${branch}" >/dev/null 2>&1; then
-	api -X PATCH "repos/${REPOSITORY}/git/refs/heads/${branch}" -f sha="${head_sha}" -F force=true >/dev/null ||
-		fail "Could not reset ${branch} to ${head_sha}. Nothing was changed."
-else
-	api -X POST "repos/${REPOSITORY}/git/refs" -f ref="refs/heads/${branch}" -f sha="${head_sha}" >/dev/null ||
-		fail "Could not create ${branch} at ${head_sha}. Nothing was changed."
-fi
 base64 -w0 "${refreshed}" >"${work}/content.b64"
-jq -n --arg message "${commit_message}" --arg branch "${branch}" --arg sha "${blob}" \
+jq -n --arg message "${commit_message}"$'\n\n'"${trailer}" --arg branch "${branch}" --arg sha "${parent_blob}" \
 	--rawfile content "${work}/content.b64" '{message: $message, branch: $branch, sha: $sha, content: $content}' \
 	>"${work}/put.json"
 api -X PUT "repos/${REPOSITORY}/contents/${ignorefile}" --input "${work}/put.json" >/dev/null ||
-	fail "Could not commit ${ignorefile} to ${branch} (the branch now points at ${head_sha}). No pull request was opened or changed."
+	fail "Could not commit ${ignorefile} to ${branch} (it may have changed since it was read). No pull request was opened or changed."
 
 {
 	cat "${summary}"
 	echo
-	echo "Opened by the scheduled scan's trivyignore-refresh (leinardi/gh-composite-actions); it resets \`${branch}\` on its next run unless someone else has pushed to it."
+	echo "Opened by the scheduled scan's trivyignore-refresh (leinardi/gh-composite-actions). Its next run commits on top of this branch while only its own commits are here; a commit of anyone else's stops it from touching the pull request."
 } >"${work}/body.md"
 if [[ -n ${number} ]]; then
 	api -X PATCH "repos/${REPOSITORY}/pulls/${number}" -F body=@"${work}/body.md" >/dev/null ||

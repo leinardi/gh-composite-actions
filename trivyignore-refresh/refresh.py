@@ -38,12 +38,12 @@
 # The file is edited as text, so its comments, anchors and layout survive; only the YAML subset
 # Trivy ignore files use is read (sections of block-sequence entries with plain or quoted scalars,
 # block-sequence lists, block scalars, anchors and aliases), and anything else is refused (exit 2)
-# rather than guessed at. Matching keeps on the safe side: a path matches as a glob against a
-# finding's target and package path, an id also through a finding's vendor ids, and an entry whose
-# id is found but at none of its paths is kept whole.
+# rather than guessed at. Matching keeps on the safe side: a literal path matches a finding's
+# target or package path exactly and a glob matches as Trivy's doublestar patterns do, an id also
+# matches through a finding's vendor ids, a glob is never trimmed, and an entry whose id is found
+# but at none of its paths is kept whole.
 
 import datetime
-import fnmatch
 import json
 import re
 import sys
@@ -72,18 +72,86 @@ def indent_of(line):
 def scalar(text):
     """A plain or quoted one-line scalar, without a trailing comment."""
     text = text.strip()
-    if text[:1] in ("'", '"'):
-        quote = text[0]
-        end = text.find(quote, 1)
+    if text[:1] == "'":
+        parts, index = [], 1
+        while True:
+            end = text.find("'", index)
+            if end < 0:
+                raise Unsafe(f"unterminated quoted scalar: {text}")
+            if text[end + 1 : end + 2] == "'":
+                parts.append(text[index : end + 1])
+                index = end + 2
+                continue
+            parts.append(text[index:end])
+            break
+        value, rest = "".join(parts), text[end + 1 :].strip()
+    elif text[:1] == '"':
+        end = text.find('"', 1)
         if end < 0:
             raise Unsafe(f"unterminated quoted scalar: {text}")
-        rest = text[end + 1 :].strip()
-        if rest and not rest.startswith("#"):
-            raise Unsafe(f"text after a quoted scalar: {text}")
-        return text[1:end]
-    if text[:1] in ("[", "{", "|", ">", "&", "*", "!"):
-        raise Unsafe(f"not a plain scalar: {text}")
-    return re.sub(r"[ \t]+#.*$", "", text)
+        value, rest = text[1:end], text[end + 1 :].strip()
+        # An escape would need YAML's decoding to compare with Trivy's ids and paths.
+        if "\\" in value:
+            raise Unsafe(f"an escape in a double-quoted scalar: {text}")
+    else:
+        if text[:1] in ("[", "{", "|", ">", "&", "*", "!", "%", "@", "`"):
+            raise Unsafe(f"not a plain scalar: {text}")
+        return re.sub(r"[ \t]+#.*$", "", text)
+    if rest and not rest.startswith("#"):
+        raise Unsafe(f"text after a quoted scalar: {text}")
+    return value
+
+
+def is_glob(pattern):
+    return any(char in pattern for char in "*?[{\\")
+
+
+def glob_regex(pattern):
+    """Trivy's path patterns (doublestar): ** is any number of whole segments, * and ? stay
+    inside one segment, [...] is a class and {a,b} an alternative."""
+    out, index, depth = [], 0, 0
+    while index < len(pattern):
+        char = pattern[index]
+        at_segment_start = index == 0 or pattern[index - 1] == "/"
+        if pattern.startswith("**", index) and at_segment_start and \
+                (index + 2 == len(pattern) or pattern[index + 2] == "/"):
+            if index + 2 == len(pattern):
+                out.append(".*")
+                index += 2
+            else:
+                out.append("(?:.*/)?")
+                index += 3
+            continue
+        if char == "*":
+            out.append("[^/]*")
+        elif char == "?":
+            out.append("[^/]")
+        elif char == "[":
+            end = pattern.find("]", index + 2)
+            if end < 0:
+                raise Unsafe(f"an unterminated class in path {pattern}")
+            body = pattern[index + 1 : end]
+            if body[:1] in ("!", "^"):
+                body = "^" + body[1:]
+            out.append("[" + body.replace("\\", "\\\\") + "]")
+            index = end
+        elif char == "{":
+            out.append("(?:")
+            depth += 1
+        elif char == "}" and depth:
+            out.append(")")
+            depth -= 1
+        elif char == "," and depth:
+            out.append("|")
+        elif char == "\\" and index + 1 < len(pattern):
+            index += 1
+            out.append(re.escape(pattern[index]))
+        else:
+            out.append(re.escape(char))
+        index += 1
+    if depth:
+        raise Unsafe(f"an unterminated alternative in path {pattern}")
+    return re.compile("".join(out))
 
 
 class Field:
@@ -182,6 +250,8 @@ def parse_section(lines, section, start, end):
     item_lines = [i for i in range(start, end) if not blank_or_comment(lines[i])
                   and lines[i].lstrip(" ").startswith("- ")]
     if not item_lines:
+        if any(not blank_or_comment(lines[i]) for i in range(start, end)):
+            raise Unsafe(f"line {start}: section {section} holds text that is not a list of entries")
         return []
     item_indent = indent_of(lines[item_lines[0]])
     items = [i for i in item_lines if indent_of(lines[i]) == item_indent]
@@ -229,6 +299,9 @@ def parse_entry(lines, section, start, item, end, item_indent):
         field_end = keys[position + 1][0] if position + 1 < len(keys) else end
         anchor, alias, items, value = parse_value(
             lines, key, line_index, match.group("value"), line_index + 1, field_end, field_indent)
+        if key == "expired_at" and alias is None and (items is not None or any(
+                not blank_or_comment(l) for l in lines[line_index + 1 : field_end])):
+            raise Unsafe(f"line {line_index + 1}: expired_at is not a one-line date")
         fields[key] = Field(key, line_index, field_end, anchor, alias, items, value)
     if "id" not in fields or fields["id"].value in (None, ""):
         raise Unsafe(f"line {item + 1}: an entry without an id")
@@ -294,7 +367,11 @@ def id_matches(entry_id, finding):
 
 
 def path_matches(pattern, finding):
-    return any(place and fnmatch.fnmatchcase(place, pattern) for place in (finding[2], finding[3]))
+    places = [place for place in (finding[2], finding[3]) if place]
+    if not is_glob(pattern):
+        return pattern in places
+    regex = glob_regex(pattern)
+    return any(regex.fullmatch(place) for place in places)
 
 
 def covered(entries, finding):
@@ -303,11 +380,10 @@ def covered(entries, finding):
             continue
         paths = resolve(entries, "paths", entry)
         purls = resolve(entries, "purls", entry)
-        if not paths and not purls:
-            return True
-        if paths and any(path_matches(p, finding) for p in paths):
-            return True
-        if purls and finding[4] in purls:
+        # Trivy requires every filter an entry sets to match; one it does not set matches all.
+        path_ok = not paths or any(path_matches(p, finding) for p in paths)
+        purl_ok = not purls or finding[4] in purls
+        if path_ok and purl_ok:
             return True
     return False
 
@@ -347,12 +423,14 @@ def apply(text, today, window, extend, reports):
                         f.alias == paths_field.anchor for e in entries for f in e.fields.values())):
                     kept_whole.append(f"{entry_id} (its paths are shared through an anchor)")
                 else:
-                    gone = [p for p in paths if p not in matched]
+                    # A glob is never trimmed: what it matches is Trivy's to decide.
+                    gone = [p for p in paths if p not in matched and not is_glob(p)]
                     for index in range(paths_field.start + 1, paths_field.end):
                         line = lines[index]
                         if not blank_or_comment(line) and scalar(line.strip()[2:]) in gone:
                             replace[index] = None
-                    narrowed.append((entry_id, gone))
+                    if gone:
+                        narrowed.append((entry_id, gone))
         if entry in due:
             expiry_field = entry.field("expired_at")
             if expiry_field.alias:
@@ -372,13 +450,17 @@ def apply(text, today, window, extend, reports):
             target_entry, target = min(users, key=lambda pair: pair[1].start)
             if target.start == target_entry.item_line:
                 raise Unsafe(f"line {target.start + 1}: an alias on the entry's first line")
+            if field.start == entry.item_line:
+                raise Unsafe(f"line {field.start + 1}: an anchor on the entry's first line")
             moved = lines[field.start:field.end]
             while moved and blank_or_comment(moved[-1]):
                 moved.pop()
-            shift = indent_of(lines[target.start]) - indent_of(lines[field.start]) \
-                if field.start != entry.item_line else 0
+            shift = indent_of(lines[target.start]) - indent_of(lines[field.start])
             if shift:
                 moved = [(" " * shift + l) if shift > 0 else l[-shift:] for l in moved]
+            # The value moves under the alias's own key.
+            first = moved[0]
+            moved[0] = first[: indent_of(first)] + target.key + first[indent_of(first) + len(field.key) :]
             replace[target.start] = moved
         for index in range(entry.start, entry.end):
             replace[index] = None
@@ -404,6 +486,9 @@ def apply(text, today, window, extend, reports):
     for entry in after:
         for key in ("paths", "purls", "expired_at", "statement"):
             resolve(after, key, entry)
+    _, after_bad = due_entries(after, today, window)
+    if after_bad:
+        raise Unsafe("the rewritten file has an entry without a valid expired_at")
     uncovered = sorted({f[5] for f in found if not covered(after, f)})
     return result, {
         "due": [e.field("id").value for e in due], "dropped": dropped, "narrowed": narrowed,

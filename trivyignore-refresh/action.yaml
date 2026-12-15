@@ -49,7 +49,9 @@ inputs:
     required: false
     default: latest
   branch:
-    description: The pull request's branch. It belongs to this action, which resets it on each run.
+    description: >-
+      The pull request's branch, neither the base nor the default branch. The action commits on
+      top of its own open pull request, and resets the branch only when no pull request is open.
     required: false
     default: trivyignore-refresh
   base-branch:
@@ -64,7 +66,8 @@ inputs:
     required: false
     default: "chore(trivy): refresh the expiring Trivy exceptions"
   dry-run:
-    description: true prints the refreshed file and its summary instead of opening a pull request.
+    description: >-
+      true prints the summary and a diff of the refreshed file instead of opening a pull request.
     required: false
     default: "false"
 
@@ -93,6 +96,24 @@ runs:
         EXTEND_DAYS: ${{ inputs.extend-days }}
       run: '"${GITHUB_ACTION_PATH}/refresh.sh" check'
 
+    # Every input the refresh reads is checked before Trivy is downloaded.
+    - name: Check the inputs
+      if: steps.check.outputs.due != '0'
+      shell: bash
+      env:
+        IGNOREFILE: ${{ inputs.ignorefile }}
+        WINDOW_DAYS: ${{ inputs.window-days }}
+        EXTEND_DAYS: ${{ inputs.extend-days }}
+        IMAGES: ${{ inputs.images }}
+        SEVERITY: ${{ inputs.severity }}
+        IGNORE_UNFIXED: ${{ inputs.ignore-unfixed }}
+        DRY_RUN: ${{ inputs.dry-run }}
+        GH_TOKEN: ${{ inputs.github-token }}
+        REPOSITORY: ${{ github.repository }}
+        BRANCH: ${{ inputs.branch }}
+        BASE_BRANCH: ${{ inputs.base-branch }}
+        COMMIT_MESSAGE: ${{ inputs.commit-message }}
+      run: '"${GITHUB_ACTION_PATH}/refresh.sh" validate'
     # latest, or a strict version given with or without its v, as setup-trivy wants it (vX.Y.Z).
     - name: Check the Trivy version input
       if: steps.check.outputs.due != '0'

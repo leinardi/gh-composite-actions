@@ -114,28 +114,47 @@ answer() {
 	printf '%s\n' "$3" >"${work}/api/$(tr '/?&=:' '_____' <<<"$1 $2" | tr ' ' '_')"
 }
 
+# scratch_git ARG...: git in the scratch repository, with none of the developer's configuration,
+# hooks or signing.
+scratch_git() {
+	GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 git -C "${work}/repo" -c user.name=t \
+		-c user.email=t@t -c commit.gpgsign=false -c core.hooksPath=/dev/null "$@"
+}
+
 # repo FILE: a scratch git repository whose committed .trivyignore.yaml is FILE.
 repo() {
 	rm -rf "${work}/repo" "${work}/api" "${work}/calls"
 	mkdir -p "${work}/repo"
 	cp "$1" "${work}/repo/.trivyignore.yaml"
-	git -C "${work}/repo" init -q
-	git -C "${work}/repo" -c user.name=t -c user.email=t@t add .trivyignore.yaml
-	git -C "${work}/repo" -c user.name=t -c user.email=t@t commit -qm init
+	scratch_git init -q
+	scratch_git add .trivyignore.yaml
+	scratch_git commit -qm init
 }
 
-# run MODE [VAR=VALUE...]: runs refresh.sh in the scratch repository; leaves status, out, outputs.
+# run MODE [VAR=VALUE...]: runs refresh.sh in the scratch repository, after its check step when
+# MODE is run, as the action does; leaves status, out, outputs.
 run() {
 	local mode="$1"
 	shift
 	status=0
-	rm -f "${work}/outputs" "${work}/calls"
+	rm -rf "${work}/outputs" "${work}/calls" "${work}/tmp"
+	mkdir -p "${work}/tmp"
 	: >"${work}/outputs"
-	out="$(cd "${work}/repo" && env STUB_DIR="${work}" TRIVY="${work}/trivy" GH="${work}/gh" \
-		TODAY=2026-12-15 RUNNER_TEMP="${work}/tmp" GITHUB_OUTPUT="${work}/outputs" IMAGES=image \
-		DRY_RUN=true GH_TOKEN=token REPOSITORY=acme/app BASE_BRANCH=main TRIVY_SEVERITY=LOW "$@" \
-		bash "${script}" "${mode}" 2>&1)" || status=$?
+	if [[ ${mode} == run ]]; then
+		invoke check "$@" >/dev/null 2>&1 || true
+		rm -f "${work}/calls"
+	fi
+	out="$(invoke "${mode}" "$@" 2>&1)" || status=$?
 	refreshed="${work}/tmp/trivyignore-refresh/refreshed.yaml"
+}
+
+invoke() {
+	local mode="$1"
+	shift
+	(cd "${work}/repo" && env GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 STUB_DIR="${work}" \
+		TRIVY="${work}/trivy" GH="${work}/gh" TODAY=2026-12-15 RUNNER_TEMP="${work}/tmp" \
+		GITHUB_OUTPUT="${work}/outputs" IMAGES=image DRY_RUN=true GH_TOKEN=token REPOSITORY=acme/app \
+		BASE_BRANCH=main TRIVY_SEVERITY=LOW "$@" bash "${script}" "${mode}")
 }
 
 expect() {
@@ -223,6 +242,29 @@ expect "a publish without a token is refused" 2 "GH_TOKEN is empty"
 run run SEVERITY=""
 expect "an empty severity is refused" 2 "SEVERITY ''"
 
+run run WINDOW_DAYS=010 EXTEND_DAYS=15
+expect "day counts are decimal" 2 "must be at least WINDOW_DAYS (10)"
+run validate IMAGES=""
+expect "validate refuses what run would" 2 "IMAGES names no image"
+run validate
+expect "validate passes good inputs" 0 "The inputs are valid."
+mkdir "${work}/repo/trivy"
+run validate
+expect "validate refuses a trivy/ directory setup-trivy would replace" 2 "setup-trivy would replace it"
+rmdir "${work}/repo/trivy"
+for bad in 'vulnerabilities:\n  unexpected: value\n' \
+	'vulnerabilities:\n  - id: "CVE-\\x31"\n    expired_at: 2027-01-01\n' \
+	'vulnerabilities:\n  - id: CVE-1\n    expired_at: |-\n      2026-12-20\n'; do
+	printf '%b' "${bad}" >"${work}/bad.yaml"
+	repo "${work}/bad.yaml"
+	run check
+	expect "check refuses $(head -c 60 <<<"${bad}")" 1 "Nothing was changed"
+done
+printf "vulnerabilities:\n  - id: 'CVE-''1'\n    expired_at: 2027-06-01\n" >"${work}/quote.yaml"
+repo "${work}/quote.yaml"
+run check
+expect "a single-quoted scalar with a doubled quote reads" 0 "due=0"
+
 # the refresh
 report image "CVE-1|usr/bin/a|" "CVE-3|usr/bin/c|" "CVE-7|usr/bin/z|"
 repo "${work}/basic.yaml"
@@ -274,6 +316,29 @@ expect_file "a glob matches the package path" 'vulnerabilities:
     statement: s
     expired_at: 2027-01-14'
 
+report image "CVE-1|usr/a|" "CVE-1|usr/bin/b|" "CVE-1|usr/bin/c|"
+printf 'vulnerabilities:\n  - id: CVE-1\n    paths:\n      - usr/**/a\n      - usr/bin/b\n      - usr/bin/gone\n      - opt/*/none\n    statement: s\n    expired_at: 2026-12-01\n' >"${work}/glob.yaml"
+repo "${work}/glob.yaml"
+run run
+expect_file "** matches no segment, and globs are never trimmed" 'vulnerabilities:
+  - id: CVE-1
+    paths:
+      - usr/**/a
+      - usr/bin/b
+      - opt/*/none
+    statement: s
+    expired_at: 2027-01-14'
+expect "a finding outside the entry's paths is uncovered" 0 "CVE-1 pkg@1 usr/bin/c"
+
+printf 'vulnerabilities:\n  - id: CVE-1\n    statement: &until "2027-01-01"\n    expired_at: 2026-12-20\n  - id: CVE-2\n    statement: s\n    expired_at: *until\n' >"${work}/key.yaml"
+report image "CVE-2|x|"
+repo "${work}/key.yaml"
+run run
+expect_file "a moved anchor keeps the alias's key" 'vulnerabilities:
+  - id: CVE-2
+    statement: s
+    expired_at: &until "2027-01-01"'
+
 report image
 repo "${work}/basic.yaml"
 run run
@@ -292,54 +357,88 @@ expect "a failed scan fails" 1 "Trivy could not scan missing"
 # the pull request
 report image "CVE-1|usr/bin/a|"
 repo "${work}/basic.yaml"
-answer GET "repos/acme/app/pulls?state=open&head=acme:trivyignore-refresh&base=main" '[]'
+answer GET "repos/acme/app" '{"default_branch": "main"}'
+answer GET "repos/acme/app/pulls?state=open&head=acme:trivyignore-refresh&per_page=100" '[]'
 answer POST "repos/acme/app/git/refs" '{}'
 answer PUT "repos/acme/app/contents/.trivyignore.yaml" '{}'
 answer POST "repos/acme/app/pulls" '{"number": 7}'
 run run DRY_RUN=false
 expect "a pull request is opened" 0 "result=opened"
 expect "its number is an output" 0 "pr-number=7"
-if grep -q "^PATCH" "${work}/calls" || ! grep -q "^POST repos/acme/app/git/refs -f ref=refs/heads/trivyignore-refresh -f sha=$(git -C "${work}/repo" rev-parse HEAD)" "${work}/calls"; then
+if grep -q "^PATCH" "${work}/calls" || ! grep -q "^POST repos/acme/app/git/refs -f ref=refs/heads/trivyignore-refresh -f sha=$(scratch_git rev-parse HEAD)" "${work}/calls"; then
 	fail_case "the branch is created at HEAD: $(cat "${work}/calls")"
 else
 	pass "the branch is created at HEAD"
 fi
 put="${work}/tmp/trivyignore-refresh/put.json"
+new_blob="$(scratch_git hash-object "${refreshed}")"
 if [[ "$(jq -r .content "${put}" | base64 -d)" == "$(cat "${refreshed}")" &&
-	"$(jq -r .sha "${put}")" == "$(git -C "${work}/repo" rev-parse HEAD:.trivyignore.yaml)" ]]; then
-	pass "the commit carries the refreshed file over HEAD's blob"
+	"$(jq -r .sha "${put}")" == "$(scratch_git rev-parse HEAD:.trivyignore.yaml)" &&
+	"$(jq -r .message "${put}")" == *$'\n\nTrivyignore-Refresh-Blob: '"${new_blob}" ]]; then
+	pass "the commit carries the refreshed file over HEAD's blob, with its trailer"
 else
-	fail_case "the commit's content or sha is wrong: $(cat "${put}")"
+	fail_case "the commit's content, sha or trailer is wrong: $(cat "${put}")"
 fi
 
-answer GET "repos/acme/app/pulls?state=open&head=acme:trivyignore-refresh&base=main" '[{"number": 7}]'
-answer GET "repos/acme/app/pulls/7/commits?per_page=100" '[{"commit": {"message": "chore(trivy): refresh the expiring Trivy exceptions"}}]'
-answer GET "repos/acme/app/contents/.trivyignore.yaml?ref=trivyignore-refresh" "{\"sha\": \"$(git -C "${work}/repo" hash-object "${refreshed}")\"}"
+answer GET "repos/acme/app/git/ref/heads/trivyignore-refresh" '{}'
+answer PATCH "repos/acme/app/git/refs/heads/trivyignore-refresh" '{}'
+run run DRY_RUN=false
+if grep -q "^PATCH repos/acme/app/git/refs/heads/trivyignore-refresh -f sha=.* -F force=true" "${work}/calls"; then
+	pass "a branch with no open pull request is reset"
+else
+	fail_case "a branch with no open pull request is reset: $(cat "${work}/calls")"
+fi
+
+own="1111111111111111111111111111111111111111"
+answer GET "repos/acme/app/pulls?state=open&head=acme:trivyignore-refresh&per_page=100" '[{"number": 7, "base": {"ref": "main"}}]'
+answer GET "repos/acme/app/pulls/7/commits?per_page=100" "[{\"commit\": {\"message\": \"chore: x\\n\\nTrivyignore-Refresh-Blob: ${new_blob}\"}}]"
+answer GET "repos/acme/app/contents/.trivyignore.yaml?ref=trivyignore-refresh" "{\"sha\": \"${new_blob}\"}"
 run run DRY_RUN=false
 expect "an open pull request with this file is left" 0 "result=up-to-date"
 
-answer GET "repos/acme/app/contents/.trivyignore.yaml?ref=trivyignore-refresh" '{"sha": "0000"}'
-answer GET "repos/acme/app/git/ref/heads/trivyignore-refresh" '{}'
-answer PATCH "repos/acme/app/git/refs/heads/trivyignore-refresh" '{}'
+answer GET "repos/acme/app/pulls/7/commits?per_page=100" "[{\"commit\": {\"message\": \"chore: x\\n\\nTrivyignore-Refresh-Blob: ${own}\"}}]"
+answer GET "repos/acme/app/contents/.trivyignore.yaml?ref=trivyignore-refresh" "{\"sha\": \"${own}\"}"
 answer PATCH "repos/acme/app/pulls/7" '{}'
 run run DRY_RUN=false
-expect "an open pull request with an older file is updated" 0 "result=updated"
-if grep -q "^PATCH repos/acme/app/git/refs/heads/trivyignore-refresh -f sha=.* -F force=true" "${work}/calls"; then
-	pass "the branch is reset"
+expect "its own open pull request with an older file is updated" 0 "result=updated"
+if grep -q "^PATCH repos/acme/app/git/refs" "${work}/calls" || [[ "$(jq -r .sha "${put}")" != "${own}" ]]; then
+	fail_case "the update is a commit on top, conditional on the file read: $(cat "${work}/calls")"
 else
-	fail_case "the branch is reset: $(cat "${work}/calls")"
+	pass "the update is a commit on top, conditional on the file read"
 fi
 
-answer GET "repos/acme/app/pulls/7/commits?per_page=100" '[{"commit": {"message": "chore(trivy): refresh the expiring Trivy exceptions"}}, {"commit": {"message": "fix the statement"}}]'
+expect_left_alone() {
+	run run DRY_RUN=false
+	expect "$1" 0 "result=left-alone"
+	if grep -qE "^(PATCH|PUT|POST)" "${work}/calls"; then
+		fail_case "$1: something was written: $(cat "${work}/calls")"
+	else
+		pass "$1: nothing written"
+	fi
+}
+answer GET "repos/acme/app/pulls/7/commits?per_page=100" "[{\"commit\": {\"message\": \"chore: x\\n\\nTrivyignore-Refresh-Blob: ${own}\"}}, {\"commit\": {\"message\": \"fix the statement\"}}]"
+expect_left_alone "an open pull request with someone else's commit is left alone"
+answer GET "repos/acme/app/pulls/7/commits?per_page=100" "[{\"commit\": {\"message\": \"chore: x\\n\\nTrivyignore-Refresh-Blob: ${own}\"}}]"
+answer GET "repos/acme/app/contents/.trivyignore.yaml?ref=trivyignore-refresh" '{"sha": "2222222222222222222222222222222222222222"}'
+expect_left_alone "an amended file under this action's commit message is left alone"
+answer GET "repos/acme/app/contents/.trivyignore.yaml?ref=trivyignore-refresh" "{\"sha\": \"${own}\"}"
+answer GET "repos/acme/app/pulls?state=open&head=acme:trivyignore-refresh&per_page=100" '[{"number": 7, "base": {"ref": "release"}}]'
+expect_left_alone "an open pull request to another base is left alone"
+answer GET "repos/acme/app/pulls?state=open&head=acme:trivyignore-refresh&per_page=100" '[{"number": 7, "base": {"ref": "main"}}, {"number": 8, "base": {"ref": "main"}}]'
+expect_left_alone "two open pull requests from the branch are left alone"
+
+run run DRY_RUN=false BRANCH=main
+expect "the base branch is refused as the pull request's branch" 1 "is the base or the default branch"
+run run DRY_RUN=false BASE_BRANCH=release BRANCH=main
+expect "the default branch is refused as the pull request's branch" 1 "is the base or the default branch"
+
+printf '# changed\n' >>"${work}/repo/.trivyignore.yaml"
 run run DRY_RUN=false
-expect "an open pull request with someone else's commit is left alone" 0 "result=left-alone"
-if grep -qE "^(PATCH|PUT|POST)" "${work}/calls"; then
-	fail_case "nothing is written to a pull request someone else pushed to: $(cat "${work}/calls")"
-else
-	pass "nothing is written to a pull request someone else pushed to"
-fi
+expect "a checkout that differs from HEAD is refused" 1 "differs from HEAD's"
+repo "${work}/basic.yaml"
 
-answer GET "repos/acme/app/pulls?state=open&head=acme:trivyignore-refresh&base=main" '{"message": "Bad credentials"}'
+answer GET "repos/acme/app" '{"default_branch": "main"}'
+answer GET "repos/acme/app/pulls?state=open&head=acme:trivyignore-refresh&per_page=100" '{"message": "Bad credentials"}'
 run run DRY_RUN=false
 expect "an unreadable pull request list fails" 1 "is not a JSON list"
 

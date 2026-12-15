@@ -19,11 +19,14 @@ Trivy.
 The file is edited as text, so comments, anchors and layout survive. When a dropped entry defines
 an anchor others use (`statement: &why`, `paths: &shared`), the anchor moves to the first entry
 left that uses it. Paths shared through an anchor are never trimmed. Only the YAML that Trivy
-ignore files use is read; anything else (flow collections, nested lists, tags) fails the step with
-nothing changed. Matching stays on the safe side: a path matches as a glob against a finding's
-target and package path, an id also through its vendor ids, and an entry whose id is found but at
-none of its paths is kept whole. A due entry outside `vulnerabilities` (a secret, a licence, a
-misconfiguration) fails the step, since no image scan can verify it.
+ignore files use is read; anything else (flow collections, nested lists, tags, escapes in
+double-quoted scalars, an `expired_at` that is not a one-line date) fails the step with nothing
+changed. Matching stays on the safe side: a literal path matches a finding's target or package path
+exactly, a glob matches as Trivy's doublestar patterns do and is never trimmed, an entry with both
+`paths` and `purls` covers a finding only when both match, an id also matches through its vendor
+ids, and an entry whose id is found but at none of its paths is kept whole. A due entry outside
+`vulnerabilities` (a secret, a licence, a misconfiguration) fails the step, since no image scan can
+verify it.
 
 The scan is trivy-gate's, less the exceptions: `--config ""`, `--ignorefile ""`, `--scanners
 vuln`, the same `severity` and `ignore-unfixed`, and no `TRIVY_*` variable but the registry
@@ -31,11 +34,22 @@ credentials.
 
 ## The pull request
 
-The branch belongs to the action: each run resets it to the checked-out commit and commits the
-refreshed file through the contents API, so the commit is the token's identity. An open pull
-request that already proposes the same file is left as it is (`up-to-date`); one carrying a commit
-whose first line is not `commit-message` (someone pushed a fix to it) is never touched
-(`left-alone`, with a warning).
+Every commit the action makes carries a `Trivyignore-Refresh-Blob: <sha>` trailer naming the blob
+it wrote, and goes through the contents API, so the commit is the token's identity. An open pull
+request from `branch` is the action's own when every one of its commits carries the trailer and the
+file on the branch is the blob the last one names. Then a newer refresh is committed **on top**,
+and the contents API refuses the commit if the file changed after it was read; one that already
+proposes the same file is left as it is (`up-to-date`). Any other open pull request from the
+branch (a commit without the trailer, an amended file, another base, more than one) is never
+touched (`left-alone`, with a warning). Only a branch with no open pull request is reset, to the
+checked-out commit. `branch` may be neither the base nor the default branch.
+
+The check step copies the ignore file into `RUNNER_TEMP`, and the refresh reads that copy, so
+nothing written into the checkout afterwards (setup-trivy's installer works there) can change it;
+before publishing, the copy must match the committed file at `HEAD`. Every input is checked before
+Trivy is downloaded, and nothing is downloaded when nothing is due. setup-trivy checks Trivy's
+repository out into the workspace's `trivy/` and deletes it afterwards, so the action refuses to
+run when a `trivy/` already exists there.
 
 A pull request opened with the workflow's `GITHUB_TOKEN` starts no `pull_request` workflow, so a
 required check never reports on it. Pass a GitHub App installation token
@@ -53,10 +67,10 @@ required check never reports on it. Pass a GitHub App installation token
 | `severity` | no | `HIGH,CRITICAL` | As trivy-gate's. |
 | `ignore-unfixed` | no | `true` | As trivy-gate's. |
 | `trivy-version` | no | `latest` | As trivy-gate's. |
-| `branch` | no | `trivyignore-refresh` | The pull request's branch, reset on each run. |
+| `branch` | no | `trivyignore-refresh` | The pull request's branch; neither the base nor the default branch. |
 | `base-branch` | no | `""` | The pull request's base. Empty: the default branch. |
 | `commit-message` | no | `chore(trivy): refresh the expiring Trivy exceptions` | The commit message; its first line is the title. |
-| `dry-run` | no | `false` | `true`: print the refreshed file and the account, open nothing. |
+| `dry-run` | no | `false` | `true`: print the account and a diff of the refreshed file, open nothing. |
 
 ## Outputs
 
