@@ -21,12 +21,13 @@ anchor others use (`statement: &why`, `paths: &shared`), the anchor moves to the
 that uses it. Paths shared through an anchor are never trimmed. Only the YAML that Trivy ignore
 files use is read; anything else (flow collections, nested lists, tags, escapes in double-quoted
 scalars, an `expired_at` that is not a one-line date, a due `expired_at` whose anchor other fields
-use) fails the step with nothing changed. Matching stays on the safe side: a literal path matches a
-finding's target or package path exactly, a glob matches as Trivy's doublestar patterns do and is
-never trimmed, an entry with both `paths` and `purls` covers a finding only when both match, an id
-also matches through its vendor ids, and an entry whose id is found but at none of its paths is kept
-whole. A due entry outside `vulnerabilities` (a secret, a licence, a misconfiguration) fails the
-step, since no image scan can verify it.
+use) fails the step with nothing changed. A glob with alternatives nested more than eight deep, or
+expanding to more than 64 alternatives, is refused too. Matching stays on the safe side: a literal
+path matches a finding's target or package path exactly, a glob matches as Trivy's doublestar
+patterns do and is never trimmed, an entry with both `paths` and `purls` covers a finding only when
+both match, an id also matches through its vendor ids, and an entry whose id is found but at none of
+its paths is kept whole. A due entry outside `vulnerabilities` (a secret, a licence, a
+misconfiguration) fails the step, since no image scan can verify it.
 
 The scan is trivy-gate's, less the exceptions: `--config ""`, `--ignorefile ""`, `--scanners
 vuln`, the same `severity` and `ignore-unfixed`, and no `TRIVY_*` variable but the registry

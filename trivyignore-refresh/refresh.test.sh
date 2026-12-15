@@ -372,6 +372,17 @@ else
 	pass "a finding matching both path and purl is covered"
 fi
 
+printf "vulnerabilities:\n  - id: CVE-1\n    paths:\n      - 'usr\\\\/bin'\n    statement: s\n    expired_at: 2026-12-20\n  - id: CVE-2\n    paths:\n      - usr/**/\n    statement: s\n    expired_at: 2026-12-20\n" >"${work}/escape.yaml"
+report image "CVE-1|usr/bin|" "CVE-2|usr|"
+repo "${work}/escape.yaml"
+run run
+expect "an escaped slash and a trailing /**/ match as Trivy's" 0 "result=dry-run"
+if grep -qF "Not covered by any entry" <<<"${out}"; then
+	fail_case "an escaped slash and a trailing /**/ cover their findings: ${out}"
+else
+	pass "an escaped slash and a trailing /**/ cover their findings"
+fi
+
 printf 'vulnerabilities:\n  - id: CVE-1\n    statement: s\n    expired_at: &d 2026-12-20\n  - id: CVE-2\n    statement: *d\n    expired_at: 2027-06-01\n' >"${work}/shared.yaml"
 report image "CVE-1|x|" "CVE-2|x|"
 repo "${work}/shared.yaml"
@@ -461,11 +472,24 @@ fi
 cp "${work}/last-body" "${work}/refreshed-body"
 answer GET "repos/acme/app/pulls?state=open&head=acme:trivyignore-refresh&per_page=100" "$(jq -n --rawfile body "${work}/refreshed-body" '[{number: 7, base: {ref: "main"}, body: $body}]')"
 run run DRY_RUN=false
-if grep -qE "^(PATCH|PUT|POST)" "${work}/calls"; then
+expect "an up-to-date pull request and description succeed" 0 "result=up-to-date"
+if [[ ${status} -ne 0 ]] || grep -qE "^(PATCH|PUT|POST)" "${work}/calls"; then
 	fail_case "an up-to-date description is not written again: $(cat "${work}/calls")"
 else
 	pass "an up-to-date description is not written again"
 fi
+answer GET "repos/acme/app/pulls?state=open&head=acme:trivyignore-refresh&per_page=100" '[{"number": 7, "base": {"ref": "main"}, "body": "Quoted: <!-- trivyignore-refresh:start --> x <!-- trivyignore-refresh:end -->\n<!-- trivyignore-refresh:start -->\nold\n<!-- trivyignore-refresh:end -->"}]'
+answer PATCH "repos/acme/app/pulls/7" '{}'
+run run DRY_RUN=false
+if grep -q "^Quoted: <!-- trivyignore-refresh:start --> x <!-- trivyignore-refresh:end -->$" "${work}/last-body" &&
+	! grep -qx "old" "${work}/last-body"; then
+	pass "markers quoted inline are a reviewer's text"
+else
+	fail_case "markers quoted inline are a reviewer's text: $(cat "${work}/last-body")"
+fi
+answer GET "repos/acme/app/pulls?state=open&head=acme:trivyignore-refresh&per_page=100" '[{"number": 7, "base": {"ref": "main"}, "body": "<!-- trivyignore-refresh:start -->\n<!-- trivyignore-refresh:start -->\nx\n<!-- trivyignore-refresh:end -->"}]'
+run run DRY_RUN=false
+expect "duplicate markers are refused" 1 "markers more than once or out of order"
 answer GET "repos/acme/app/pulls?state=open&head=acme:trivyignore-refresh&per_page=100" '[{"number": 7, "base": {"ref": "main"}}]'
 
 answer GET "repos/acme/app/pulls/7/commits?per_page=100" "[{\"commit\": {\"message\": \"chore: x\\n\\nTrivyignore-Refresh-Blob: ${own}\"}}]"

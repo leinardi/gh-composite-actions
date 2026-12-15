@@ -239,10 +239,17 @@ trailer="Trivyignore-Refresh-Blob: ${new_blob}"
 # describe CURRENT: the description to send, in body.md: CURRENT with its generated section
 # replaced; returns 1 when that changes nothing.
 describe() {
-	printf '%s' "$1" >"${work}/current.md"
+	local status=0
+	printf '%s' "$1" >"${work}/current.md" ||
+		fail "Could not write the current pull request description. Nothing more was changed."
 	"${python}" "${here}/refresh.py" body "${work}/current.md" "${work}/section.md" "${work}/body.md" ||
-		fail "Could not compose the pull request description. Nothing more was changed."
-	! cmp -s "${work}/current.md" "${work}/body.md"
+		fail "Could not compose the pull request description (above). Nothing more was changed."
+	cmp -s "${work}/current.md" "${work}/body.md" || status=$?
+	case "${status}" in
+	0) return 1 ;;
+	1) return 0 ;;
+	*) fail "Could not compare the pull request descriptions (cmp exit ${status}). Nothing more was changed." ;;
+	esac
 }
 
 pulls="$(api "repos/${REPOSITORY}/pulls?state=open&head=${owner}:${branch}&per_page=100")" ||

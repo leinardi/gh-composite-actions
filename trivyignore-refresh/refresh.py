@@ -157,7 +157,8 @@ def parse_glob(pattern):
             char = pattern[index]
             if char == "\\":
                 literal, index = escaped(index)
-                items.append(("lit", literal))
+                # An escaped slash still separates segments, as in Trivy's matcher.
+                items.append(("sep",) if literal == "/" else ("lit", literal))
             elif depth and char in ",}":
                 return items, index
             elif char == "{":
@@ -250,6 +251,9 @@ def segments_of(tokens):
                 collapsed.append(item)
             segments.append(collapsed)
         current = []
+    # A trailing slash after ** adds no segment: usr/**/ matches usr.
+    if len(segments) >= 2 and segments[-1] == [] and segments[-2] is None:
+        segments.pop()
     return segments
 
 
@@ -679,10 +683,16 @@ def merge_body(current, section):
     """The pull request description with its generated section replaced by section, and every
     line outside it kept; a description without the section gets it appended."""
     generated = f"{BODY_START}\n{section.rstrip()}\n{BODY_END}"
-    start, end = current.find(BODY_START), current.find(BODY_END)
-    if start >= 0 and end > start:
-        return current[:start] + generated + current[end + len(BODY_END) :]
-    return (current.rstrip() + "\n\n" + generated) if current.strip() else generated
+    lines = current.split("\n")
+    # Only markers on lines of their own count: quoted inline, they are a reviewer's text.
+    starts = [i for i, line in enumerate(lines) if line.strip() == BODY_START]
+    ends = [i for i, line in enumerate(lines) if line.strip() == BODY_END]
+    if not starts and not ends:
+        return (current.rstrip() + "\n\n" + generated) if current.strip() else generated
+    if len(starts) != 1 or len(ends) != 1 or ends[0] < starts[0]:
+        raise ValueError("the pull request description has its trivyignore-refresh markers "
+                         "more than once or out of order")
+    return "\n".join(lines[: starts[0]] + generated.split("\n") + lines[ends[0] + 1 :])
 
 
 def main(argv):
