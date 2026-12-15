@@ -35,8 +35,9 @@
 #       entry covers is only listed in SUMMARY. Exit 1 when a due entry is not a vulnerability
 #       (nothing here can verify it), 2 on a file it cannot read safely.
 #   refresh.py body CURRENT SECTION OUT
-#       Writes to OUT the pull request description CURRENT with its generated section (between
-#       the trivyignore-refresh markers) replaced by SECTION, every other line kept.
+#       Writes to OUT the pull request description CURRENT (- for stdin) with its generated
+#       section (between the trivyignore-refresh markers) replaced by SECTION, every other line
+#       kept, and prints changed or unchanged.
 #
 # The file is edited as text, so its comments, anchors and layout survive; only the YAML subset
 # Trivy ignore files use is read (sections of block-sequence entries with plain or quoted scalars,
@@ -100,7 +101,11 @@ def scalar(text):
     else:
         if text[:1] in ("[", "{", "|", ">", "&", "*", "!", "%", "@", "`"):
             raise Unsafe(f"not a plain scalar: {text}")
-        return re.sub(r"[ \t]+#.*$", "", text)
+        value = re.sub(r"[ \t]+#.*$", "", text)
+        # ": " would make the text a mapping in YAML, not a scalar.
+        if re.search(r":([ \t]|$)", value):
+            raise Unsafe(f"a plain scalar with ': ' in it: {text}")
+        return value
     if rest and not rest.startswith("#"):
         raise Unsafe(f"text after a quoted scalar: {text}")
     return value
@@ -535,7 +540,9 @@ def apply(text, today, window, extend, reports):
         if entry.section != "vulnerabilities":
             continue
         entry_id = entry.field("id").value
-        hits = [f for f in found if id_matches(entry_id, f)]
+        # A finding the entry's purls leave out is not the entry's: Trivy would not ignore it.
+        entry_purls = resolve(entries, "purls", entry)
+        hits = [f for f in found if id_matches(entry_id, f) and (not entry_purls or f[4] in entry_purls)]
         if not hits:
             drop_entries.append(entry)
             dropped.append(entry_id)
@@ -726,10 +733,12 @@ def main(argv):
                 handle.write(summary(account, len(argv[7:])))
             return 0
         if len(argv) == 4 and argv[0] == "body":
-            current = open(argv[1], encoding="utf-8").read()
+            current = sys.stdin.read() if argv[1] == "-" else open(argv[1], encoding="utf-8").read()
             section = open(argv[2], encoding="utf-8").read()
+            merged = merge_body(current, section)
             with open(argv[3], "w", encoding="utf-8") as handle:
-                handle.write(merge_body(current, section))
+                handle.write(merged)
+            print("unchanged" if merged == current else "changed")
             return 0
         print("usage: refresh.py check FILE TODAY WINDOW | "
               "apply FILE TODAY WINDOW EXTEND OUT SUMMARY REPORT... | body CURRENT SECTION OUT",

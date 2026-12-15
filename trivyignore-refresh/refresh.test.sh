@@ -265,7 +265,8 @@ expect "validate refuses a trivy/ directory setup-trivy would replace" 2 "setup-
 rmdir "${work}/repo/trivy"
 for bad in 'vulnerabilities:\n  unexpected: value\n' \
 	'vulnerabilities:\n  - id: "CVE-\\x31"\n    expired_at: 2027-01-01\n' \
-	'vulnerabilities:\n  - id: CVE-1\n    expired_at: |-\n      2026-12-20\n'; do
+	'vulnerabilities:\n  - id: CVE-1\n    expired_at: |-\n      2026-12-20\n' \
+	'vulnerabilities:\n  - id: CVE-1\n    statement: a: b\n    expired_at: 2027-01-01\n'; do
 	printf '%b' "${bad}" >"${work}/bad.yaml"
 	repo "${work}/bad.yaml"
 	run check
@@ -355,6 +356,9 @@ report image "CVE-1|usr/bin/a||pkg:golang/y@1"
 repo "${work}/purl.yaml"
 run run
 expect "a finding whose path matches but purl does not is uncovered" 0 "Not covered by any entry"
+expect_file "an entry whose purls match no finding is dropped" 'vulnerabilities: []'
+report image "CVE-1|usr/bin/a||pkg:golang/x@1"
+run run
 expect_file "the expiry value changes, not a date in the anchor's name" 'vulnerabilities:
   - id: CVE-1
     paths:
@@ -490,6 +494,29 @@ fi
 answer GET "repos/acme/app/pulls?state=open&head=acme:trivyignore-refresh&per_page=100" '[{"number": 7, "base": {"ref": "main"}, "body": "<!-- trivyignore-refresh:start -->\n<!-- trivyignore-refresh:start -->\nx\n<!-- trivyignore-refresh:end -->"}]'
 run run DRY_RUN=false
 expect "duplicate markers are refused" 1 "markers more than once or out of order"
+if grep -qE "^(PATCH|POST) repos/acme/app/pulls" "${work}/calls"; then
+	fail_case "a refused description is not sent: $(cat "${work}/calls")"
+else
+	pass "a refused description is not sent"
+fi
+cat >"${work}/python" <<'STUB'
+#!/usr/bin/env bash
+# python3, except that composing a description answers neither changed nor unchanged.
+if [[ $2 == body ]]; then
+	cat >/dev/null
+	echo "maybe"
+	exit 0
+fi
+exec python3 "$@"
+STUB
+chmod +x "${work}/python"
+run run DRY_RUN=false PYTHON="${work}/python"
+expect "an unexpected answer from composing the description fails" 1 "not changed or unchanged"
+if grep -qE "^(PATCH|POST) repos/acme/app/pulls" "${work}/calls"; then
+	fail_case "an uncertain description is not sent: $(cat "${work}/calls")"
+else
+	pass "an uncertain description is not sent"
+fi
 answer GET "repos/acme/app/pulls?state=open&head=acme:trivyignore-refresh&per_page=100" '[{"number": 7, "base": {"ref": "main"}}]'
 
 answer GET "repos/acme/app/pulls/7/commits?per_page=100" "[{\"commit\": {\"message\": \"chore: x\\n\\nTrivyignore-Refresh-Blob: ${own}\"}}]"
