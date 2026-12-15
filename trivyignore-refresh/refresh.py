@@ -504,7 +504,7 @@ def findings_of(paths):
     return found
 
 
-def split_purl(purl):
+def split_purl(purl, pattern=False):
     """pkg:type/namespace/name@version?qualifiers#subpath as ((type, namespace, name), version,
     qualifiers, subpath), percent escapes decoded, or None when it is not a package URL. The
     version is split from the last segment only, so a scoped name such as @babel/core stays a
@@ -523,15 +523,23 @@ def split_purl(purl):
     for pair in query.split("&"):
         if pair:
             key, _, value = pair.partition("=")
+            if pattern and key.lower() in qualifiers:
+                raise Unsafe(f"the qualifier {key.lower()!r} twice in {purl}")
             qualifiers[key.lower()] = urllib.parse.unquote(value)
-    return ((kind, namespace, urllib.parse.unquote(name)), urllib.parse.unquote(version), qualifiers,
+    name = urllib.parse.unquote(name)
+    # Names compare without case (and, for pypi, with _ and - alike): packageurl-go normalizes
+    # some types this way, and comparing loosely can only keep an entry, never drop one.
+    namespace, name = namespace.lower(), name.lower()
+    if kind == "pypi":
+        name = name.replace("_", "-")
+    return ((kind, namespace, name), urllib.parse.unquote(version), qualifiers,
             "/".join(urllib.parse.unquote(s) for s in subpath.split("/") if s))
 
 
 def purl_matches(pattern, purl):
     """Trivy's rule: the package must be the same, and the version and each qualifier the
     pattern sets must match; a pattern without a version matches every version."""
-    want, have = split_purl(pattern), split_purl(purl)
+    want, have = split_purl(pattern, pattern=True), split_purl(purl)
     if want is None or have is None:
         return pattern == purl
     if want[0] != have[0] or want[3] != have[3]:

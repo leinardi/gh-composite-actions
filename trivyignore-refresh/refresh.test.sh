@@ -437,6 +437,21 @@ expect_file "a scoped npm purl matches its encoded, versioned finding" 'vulnerab
       - pkg:npm/@babel/core
     statement: s
     expired_at: 2027-01-14'
+printf 'vulnerabilities:\n  - id: CVE-1\n    purls:\n      - pkg:pypi/Django_Utils\n    statement: s\n    expired_at: 2026-12-20\n' >"${work}/pypi.yaml"
+report image "CVE-1|x||pkg:pypi/django-utils@4.2"
+repo "${work}/pypi.yaml"
+run run
+expect_file "a pypi purl matches without case, _ and - alike" 'vulnerabilities:
+  - id: CVE-1
+    purls:
+      - pkg:pypi/Django_Utils
+    statement: s
+    expired_at: 2027-01-14'
+printf 'vulnerabilities:\n  - id: CVE-1\n    purls:\n      - pkg:golang/x?arch=amd64&ARCH=arm64\n    statement: s\n    expired_at: 2026-12-20\n' >"${work}/qual.yaml"
+report image "CVE-1|x||pkg:golang/x@1?arch=arm64"
+repo "${work}/qual.yaml"
+run run
+expect "a qualifier given twice in a purl is refused" 1 "twice in pkg:golang/x"
 
 report image
 repo "${work}/basic.yaml"
