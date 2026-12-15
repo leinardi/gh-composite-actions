@@ -1,0 +1,7 @@
+# Self-test: an entry no image carries, already expired, so the refresh drops it.
+vulnerabilities:
+  - id: CVE-0000-00001
+    paths:
+      - usr/bin/none
+    statement: Never found, so the refresh drops it.
+    expired_at: 2000-01-01
