@@ -448,10 +448,15 @@ expect_file "a pypi purl matches without case, _ and - alike" 'vulnerabilities:
     statement: s
     expired_at: 2027-01-14'
 printf 'vulnerabilities:\n  - id: CVE-1\n    purls:\n      - pkg:golang/x?arch=amd64&ARCH=arm64\n    statement: s\n    expired_at: 2026-12-20\n' >"${work}/qual.yaml"
-report image "CVE-1|x||pkg:golang/x@1?arch=arm64"
 repo "${work}/qual.yaml"
+run check
+expect "a qualifier given twice in a purl is refused when the file is read" 1 "twice in pkg:golang/x"
+printf 'vulnerabilities:\n  - id: CVE-1\n    purls:\n      - pkg:maven/org.example/Widget\n    statement: s\n    expired_at: 2026-12-20\n' >"${work}/maven.yaml"
+report image "CVE-1|x||pkg:maven/org.example/widget@1"
+repo "${work}/maven.yaml"
 run run
-expect "a qualifier given twice in a purl is refused" 1 "twice in pkg:golang/x"
+expect "a loose purl match keeps the entry" 0 "Extended to 2027-01-14"
+expect "but its finding is still listed as uncovered" 0 "Not covered by any entry"
 
 report image
 repo "${work}/basic.yaml"

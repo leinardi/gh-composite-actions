@@ -28,8 +28,10 @@ patterns do and is never trimmed, an entry with both `paths` and `purls` covers 
 both match (a purl without a version matches every version of its package, as in Trivy, but its
 subpath must be the same; percent escapes are decoded, so `pkg:npm/@babel/core` matches
 `pkg:npm/%40babel/core@7.0.0`; both must be lists when present; an empty list, like an absent one,
-matches everything, as in Trivy; package names compare without case, and for pypi with `_` and `-`
-alike, which can only keep an entry; a qualifier given twice is refused), an id also matches through
+matches everything, as in Trivy; deciding which entries to keep, package names compare without case,
+and for pypi with `_` and `-` alike, which can only keep an entry, while the list of uncovered
+findings compares them exactly, so it never hides one; a qualifier given twice in an entry's purl
+fails the step as soon as the file is read), an id also matches through
 its vendor ids, and an entry whose id is found but at none of its paths is kept whole. A due entry
 outside `vulnerabilities` (a secret, a licence, a misconfiguration) fails the step, since no image
 scan can verify it.
