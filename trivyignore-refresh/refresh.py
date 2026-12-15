@@ -52,6 +52,7 @@ import datetime
 import json
 import re
 import sys
+import urllib.parse
 
 SECTIONS = ("vulnerabilities", "misconfigurations", "secrets", "licenses")
 SECTION_RE = re.compile(r"^(?P<key>[A-Za-z_]+):[ \t]*(?P<rest>.*?)[ \t]*$")
@@ -379,8 +380,10 @@ def parse(text):
     # paths and purls are lists, also through an alias: a scalar would match as text.
     for entry in entries:
         for list_key in ("paths", "purls"):
+            if entry.field(list_key) is None:
+                continue
             value = resolve(entries, list_key, entry)
-            if value not in (None, "") and not isinstance(value, list):
+            if not isinstance(value, list):
                 raise Unsafe(f"{entry.field('id').value}: {list_key} is not a list")
     return lines, entries, sections
 
@@ -502,15 +505,27 @@ def findings_of(paths):
 
 
 def split_purl(purl):
-    """pkg:type/namespace/name@version?qualifiers#subpath as (type/namespace/name, version,
-    qualifiers, subpath), or None when it is not a package URL."""
+    """pkg:type/namespace/name@version?qualifiers#subpath as ((type, namespace, name), version,
+    qualifiers, subpath), percent escapes decoded, or None when it is not a package URL. The
+    version is split from the last segment only, so a scoped name such as @babel/core stays a
+    namespace and a name."""
     if not purl.startswith("pkg:"):
         return None
-    rest, _, subpath = purl[4:].partition("#")
+    rest, _, subpath = purl[4:].lstrip("/").partition("#")
     rest, _, query = rest.partition("?")
-    path, _, version = rest.partition("@")
-    qualifiers = dict(pair.partition("=")[::2] for pair in query.split("&") if pair)
-    return path.strip("/"), version, qualifiers, subpath.strip("/")
+    segments = [segment for segment in rest.split("/") if segment]
+    if len(segments) < 2:
+        return None
+    kind, last = segments[0].lower(), segments[-1]
+    name, _, version = last.rpartition("@") if "@" in last[1:] else (last, "", "")
+    namespace = "/".join(urllib.parse.unquote(segment) for segment in segments[1:-1])
+    qualifiers = {}
+    for pair in query.split("&"):
+        if pair:
+            key, _, value = pair.partition("=")
+            qualifiers[key.lower()] = urllib.parse.unquote(value)
+    return ((kind, namespace, urllib.parse.unquote(name)), urllib.parse.unquote(version), qualifiers,
+            "/".join(urllib.parse.unquote(s) for s in subpath.split("/") if s))
 
 
 def purl_matches(pattern, purl):

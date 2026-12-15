@@ -25,10 +25,12 @@ use) fails the step with nothing changed. A glob with alternatives nested more t
 expanding to more than 64 alternatives, is refused too. Matching stays on the safe side: a literal
 path matches a finding's target or package path exactly, a glob matches as Trivy's doublestar
 patterns do and is never trimmed, an entry with both `paths` and `purls` covers a finding only when
-both match (a purl without a version matches every version of its package, as in Trivy; both must
-be lists), an id also matches through its vendor ids, and an entry whose id is found but at none of
-its paths is kept whole. A due entry outside `vulnerabilities` (a secret, a licence, a
-misconfiguration) fails the step, since no image scan can verify it.
+both match (a purl without a version matches every version of its package, as in Trivy, but its
+subpath must be the same; percent escapes are decoded, so `pkg:npm/@babel/core` matches
+`pkg:npm/%40babel/core@7.0.0`; both must be lists, `[]` included, when present), an id also matches
+through its vendor ids, and an entry whose id is found but at none of its paths is kept whole. A due
+entry outside `vulnerabilities` (a secret, a licence, a misconfiguration) fails the step, since no
+image scan can verify it.
 
 The scan is trivy-gate's, less the exceptions: `--config ""`, `--ignorefile ""`, `--scanners
 vuln`, the same `severity` and `ignore-unfixed`, and no `TRIVY_*` variable but the registry

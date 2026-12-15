@@ -268,7 +268,10 @@ for bad in 'vulnerabilities:\n  unexpected: value\n' \
 	'vulnerabilities:\n  - id: CVE-1\n    expired_at: |-\n      2026-12-20\n' \
 	'vulnerabilities:\n  - id: CVE-1\n    statement: a: b\n    expired_at: 2027-01-01\n' \
 	'vulnerabilities:\n  - id: CVE-1\n    purls: pkg:golang/x@10\n    expired_at: 2027-01-01\n' \
-	'vulnerabilities:\n  - id: CVE-1\n    paths: &p usr/bin/a\n    expired_at: 2027-01-01\n  - id: CVE-2\n    paths: *p\n    expired_at: 2027-01-01\n'; do
+	'vulnerabilities:\n  - id: CVE-1\n    statement: &p usr/bin/a\n    expired_at: 2027-01-01\n  - id: CVE-2\n    paths: *p\n    expired_at: 2027-01-01\n' \
+	'vulnerabilities:\n  - id: CVE-1\n    statement: &p pkg:golang/x@1\n    expired_at: 2027-01-01\n  - id: CVE-2\n    purls: *p\n    expired_at: 2027-01-01\n' \
+	'vulnerabilities:\n  - id: CVE-1\n    paths: ""\n    expired_at: 2027-01-01\n' \
+	'vulnerabilities:\n  - id: CVE-1\n    purls:\n    expired_at: 2027-01-01\n'; do
 	printf '%b' "${bad}" >"${work}/bad.yaml"
 	repo "${work}/bad.yaml"
 	run check
@@ -424,6 +427,16 @@ expect_file "a purl without a version matches every version" 'vulnerabilities:
 report image "CVE-1|usr/bin/a||pkg:golang/xy@1"
 run run
 expect_file "a purl of another package does not match" 'vulnerabilities: []'
+printf 'vulnerabilities:\n  - id: CVE-1\n    purls:\n      - pkg:npm/@babel/core\n    statement: s\n    expired_at: 2026-12-20\n' >"${work}/scoped.yaml"
+report image "CVE-1|x||pkg:npm/%40babel/core@7.0.0"
+repo "${work}/scoped.yaml"
+run run
+expect_file "a scoped npm purl matches its encoded, versioned finding" 'vulnerabilities:
+  - id: CVE-1
+    purls:
+      - pkg:npm/@babel/core
+    statement: s
+    expired_at: 2027-01-14'
 
 report image
 repo "${work}/basic.yaml"
