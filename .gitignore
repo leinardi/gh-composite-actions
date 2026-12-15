@@ -17,6 +17,10 @@ out/
 *.swp
 *~
 
+# Python bytecode (the actions' .py scripts)
+__pycache__/
+*.pyc
+
 # Logs
 *.log
 

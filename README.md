@@ -21,6 +21,7 @@ The reusable workflows that call these actions live in
 | [`release-mode`](release-mode/README.md) | Decides whether a release run is fresh, publishes, reuses or stops, per binary and platform, after verifying everything already published | `contents: read` (+ `packages: read`, `attestations: read` on private repositories) |
 | [`binary-attestation-status`](binary-attestation-status/README.md) | Lists the release files that still need a build-provenance attestation from the signer workflow | `contents: read` |
 | [`trivy-gate`](trivy-gate/README.md) | Scans an image with a pinned Trivy and fails on fixable findings, or only on findings a baseline image does not have | `contents: read` |
+| [`trivyignore-refresh`](trivyignore-refresh/README.md) | Once a Trivy ignore-file entry nears its expiry, re-scans the images and opens a pull request that drops the unneeded entries and extends the rest | none (its `github-token` needs `contents: write`, `pull-requests: write`) |
 | [`check-pinned-bases`](check-pinned-bases/README.md) | Fails on an external Dockerfile image not pinned by digest, or a download with no checksum verification | `contents: read` |
 | [`toolchain-record`](toolchain-record/README.md) | Prints the Rust, Go and Node versions a release is built with, as tag-annotation lines | none |
 | [`toolchain-recover`](toolchain-recover/README.md) | Switches a release recovery to the toolchains a tag's annotation records, and fails closed unless they are active | `contents: read` |

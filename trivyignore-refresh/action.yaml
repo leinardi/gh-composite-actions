@@ -1,0 +1,189 @@
+name: Trivy ignore-file refresh
+description: >-
+  Once an entry of a Trivy ignore file is due (it expires within window-days, or already has),
+  scans the images the gate scans with the latest Trivy, without the ignore file, and opens or
+  updates a pull request that drops the entries whose vulnerability no image carries any more and
+  extends the rest by extend-days days. It never trims or adds an entry; Trivy lists what the
+  refreshed file leaves uncovered.
+
+inputs:
+  github-token:
+    description: >-
+      A token that can push a branch and open a pull request (contents: write, pull-requests:
+      write), best a GitHub App installation token: a pull request opened with the workflow's
+      GITHUB_TOKEN runs no pull_request workflow, so its required checks never report. Not needed
+      with dry-run.
+    required: false
+    default: ""
+  images:
+    description: >-
+      The images whose findings the entries cover, one per line: "reference [platform]", best by
+      digest. Every image the gate scans belongs here (the released images, and the base the next
+      release builds on), since an entry no listed image needs is dropped.
+    required: true
+  ignorefile:
+    description: The Trivy ignore file, relative to the working directory (a checkout of the base branch).
+    required: false
+    default: .trivyignore.yaml
+  window-days:
+    description: >-
+      An entry expiring within this many days, or already expired, is due. Make it longer than the
+      time between runs, so every entry is refreshed before it expires.
+    required: false
+    default: "10"
+  extend-days:
+    description: >-
+      A due entry still needed expires this many days after today. At least window-days plus 7,
+      so an extended entry is not due again by the next weekly run.
+    required: false
+    default: "30"
+  severity:
+    description: The severities the gate fails on, comma-separated, as trivy-gate's input.
+    required: false
+    default: HIGH,CRITICAL
+  ignore-unfixed:
+    description: Leave out the vulnerabilities with no fix upstream, as trivy-gate's input (true or false).
+    required: false
+    default: "true"
+  trivy-version:
+    description: The Trivy release, latest (the default) or X.Y.Z, as trivy-gate's input.
+    required: false
+    default: latest
+  branch:
+    description: >-
+      The pull request's branch, neither the base nor the default branch. The action commits on
+      top of its own open pull request, and resets the branch only when no pull request is open.
+    required: false
+    default: trivyignore-refresh
+  base-branch:
+    description: >-
+      The pull request's base branch. Empty: the repository's default branch.
+    required: false
+    default: ""
+  commit-message:
+    description: >-
+      The commit message; its first line is the pull request's title. A conventional commit with
+      the caller's scope, of a type that ships no release on its own.
+    required: false
+    default: "chore(trivy): refresh the expiring Trivy exceptions"
+  dry-run:
+    description: >-
+      true prints the summary and a diff of the refreshed file instead of opening a pull request.
+    required: false
+    default: "false"
+
+outputs:
+  due:
+    description: How many entries were due.
+    value: ${{ steps.check.outputs.due }}
+  result:
+    description: >-
+      none (nothing due), dry-run, opened, updated, up-to-date (the open pull request already
+      proposes this file) or left-alone (the open pull request has someone else's commits).
+    value: ${{ steps.run.outputs.result || steps.check.outputs.result }}
+  pr-number:
+    description: The pull request's number, when there is one.
+    value: ${{ steps.run.outputs.pr-number }}
+
+runs:
+  using: "composite"
+  steps:
+    - name: Check the expiries
+      id: check
+      shell: bash
+      env:
+        IGNOREFILE: ${{ inputs.ignorefile }}
+        WINDOW_DAYS: ${{ inputs.window-days }}
+        EXTEND_DAYS: ${{ inputs.extend-days }}
+      run: '"${GITHUB_ACTION_PATH}/refresh.sh" check'
+
+    # Every input the refresh reads is checked before Trivy is downloaded.
+    - name: Check the inputs
+      if: steps.check.outputs.due != '0'
+      shell: bash
+      env:
+        IGNOREFILE: ${{ inputs.ignorefile }}
+        WINDOW_DAYS: ${{ inputs.window-days }}
+        EXTEND_DAYS: ${{ inputs.extend-days }}
+        IMAGES: ${{ inputs.images }}
+        SEVERITY: ${{ inputs.severity }}
+        IGNORE_UNFIXED: ${{ inputs.ignore-unfixed }}
+        DRY_RUN: ${{ inputs.dry-run }}
+        GH_TOKEN: ${{ inputs.github-token }}
+        REPOSITORY: ${{ github.repository }}
+        BRANCH: ${{ inputs.branch }}
+        BASE_BRANCH: ${{ inputs.base-branch }}
+        COMMIT_MESSAGE: ${{ inputs.commit-message }}
+      run: '"${GITHUB_ACTION_PATH}/refresh.sh" validate'
+    # latest, or a strict version given with or without its v, as setup-trivy wants it (vX.Y.Z).
+    - name: Check the Trivy version input
+      if: steps.check.outputs.due != '0'
+      id: version
+      shell: bash
+      env:
+        TRIVY_VERSION_INPUT: ${{ inputs.trivy-version }}
+      run: |
+        set -euo pipefail
+        want="${TRIVY_VERSION_INPUT#v}"
+        if [[ "${TRIVY_VERSION_INPUT}" == latest ]]; then
+          echo "setup=latest" >>"${GITHUB_OUTPUT}"
+        elif [[ "${want}" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+          echo "setup=v${want}" >>"${GITHUB_OUTPUT}"
+        else
+          echo "::error::trivy-version '${TRIVY_VERSION_INPUT}' is neither latest nor X.Y.Z. Nothing was changed."
+          exit 1
+        fi
+
+    # setup-trivy's cache stores only the Trivy binary, keyed by version, OS and architecture, never
+    # the vulnerability database, which Trivy downloads fresh on every run, and it never caches
+    # latest. It stays off: a release job then reads nothing another ref's run wrote and writes
+    # nothing others read, so the release keeps its own cache scope, at the price of a few seconds
+    # of download.
+    - name: Install Trivy
+      if: steps.check.outputs.due != '0'
+      id: install
+      uses: aquasecurity/setup-trivy@81e514348e19b6112ce2a7e3ecbafe19c1e1f567 # v0.3.1
+      with:
+        version: ${{ steps.version.outputs.setup }}
+        cache: false
+
+    - name: Check the Trivy binary
+      if: steps.check.outputs.due != '0'
+      shell: bash
+      env:
+        TRIVY_VERSION_INPUT: ${{ steps.version.outputs.setup }}
+      run: |
+        set -euo pipefail
+        # A wrong binary on PATH would scan with another version's rules and database schema: the
+        # one setup-trivy installed (into ~/.local/bin/trivy-bin) must be first, and a pinned version
+        # must be the one it reports.
+        found="$(command -v trivy || true)"
+        if [[ "${found}" != "${HOME}/.local/bin/trivy-bin/trivy" ]]; then
+          echo "::error::trivy on PATH is '${found:-missing}', not the one setup-trivy installed. Nothing was changed."
+          exit 1
+        fi
+        got="$(trivy --version | sed -n 's/^Version: //p' | head -n1)"
+        if [[ "${TRIVY_VERSION_INPUT}" != latest && "${got}" != "${TRIVY_VERSION_INPUT#v}" ]]; then
+          echo "::error::trivy --version reports '${got}', want ${TRIVY_VERSION_INPUT#v}. Nothing was changed."
+          exit 1
+        fi
+        echo "Trivy ${got} (trivy-version: ${TRIVY_VERSION_INPUT})"
+
+    - name: Refresh the ignore file
+      id: run
+      if: steps.check.outputs.due != '0'
+      shell: bash
+      env:
+        IGNOREFILE: ${{ inputs.ignorefile }}
+        WINDOW_DAYS: ${{ inputs.window-days }}
+        EXTEND_DAYS: ${{ inputs.extend-days }}
+        IMAGES: ${{ inputs.images }}
+        SEVERITY: ${{ inputs.severity }}
+        IGNORE_UNFIXED: ${{ inputs.ignore-unfixed }}
+        DRY_RUN: ${{ inputs.dry-run }}
+        GH_TOKEN: ${{ inputs.github-token }}
+        REPOSITORY: ${{ github.repository }}
+        BRANCH: ${{ inputs.branch }}
+        BASE_BRANCH: ${{ inputs.base-branch }}
+        COMMIT_MESSAGE: ${{ inputs.commit-message }}
+      run: '"${GITHUB_ACTION_PATH}/refresh.sh" run'

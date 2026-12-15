@@ -1,0 +1,7 @@
+# Self-test: an entry far from its expiry, so nothing is due and nothing is scanned.
+vulnerabilities:
+  - id: CVE-0000-00001
+    paths:
+      - usr/bin/none
+    statement: Not due for a long time.
+    expired_at: 2999-01-01

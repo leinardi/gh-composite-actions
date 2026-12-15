@@ -644,6 +644,55 @@ jobs:
           set -euo pipefail
           test "${PINNED} ${BAD}" = "0 failure"
 
+  self-test-trivyignore-refresh:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Nothing due scans nothing
+        id: later
+        uses: ./trivyignore-refresh
+        with:
+          ignorefile: trivyignore-refresh/fixtures/self-test-later.yaml
+          images: docker.io/library/alpine:3.23 linux/amd64
+          dry-run: "true"
+
+      # A real scan of a real image: the entry is found nowhere, so it is dropped.
+      - name: A due entry no image carries is dropped
+        id: due
+        uses: ./trivyignore-refresh
+        with:
+          ignorefile: trivyignore-refresh/fixtures/self-test-due.yaml
+          images: docker.io/library/alpine:3.23 linux/amd64
+          dry-run: "true"
+
+      - name: An extension inside the window plus a week is refused
+        id: short
+        continue-on-error: true
+        uses: ./trivyignore-refresh
+        with:
+          ignorefile: trivyignore-refresh/fixtures/self-test-due.yaml
+          images: docker.io/library/alpine:3.23 linux/amd64
+          extend-days: "14"
+          dry-run: "true"
+
+      - name: Check the outputs
+        env:
+          LATER: ${{ steps.later.outputs.due }} ${{ steps.later.outputs.result }}
+          DUE: ${{ steps.due.outputs.due }} ${{ steps.due.outputs.result }}
+          SHORT: ${{ steps.short.outcome }}
+        run: |
+          set -euo pipefail
+          test "${LATER}" = "0 none"
+          test "${DUE}" = "1 dry-run"
+          test "${SHORT}" = failure
+          grep -qx 'vulnerabilities: \[\]' "${RUNNER_TEMP}/trivyignore-refresh/refreshed.yaml"
+
   self-test-setup-tools:
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -774,6 +823,7 @@ jobs:
       - self-test-release-mode
       - self-test-check-pinned-bases
       - self-test-trivy-gate
+      - self-test-trivyignore-refresh
       - self-test-setup-tools
       - self-test-toolchains
     runs-on: ubuntu-latest
