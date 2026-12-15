@@ -42,8 +42,26 @@ cat >"${work}/trivy" <<'STUB'
 set -euo pipefail
 leaked="$(compgen -e | grep '^TRIVY_' | grep -Ev '^TRIVY_(USERNAME|PASSWORD|REGISTRY_TOKEN)$' || true)"
 [[ -z "${leaked}" ]] || { echo "stub trivy: leaked ${leaked//$'\n'/ }" >&2; exit 99; }
-[[ "$1" == image ]] || { echo "stub trivy: unexpected $1" >&2; exit 99; }
+command="$1"
 shift
+if [[ ${command} == convert ]]; then
+	# The refreshed file, applied by id only: enough for the account's tests.
+	output="" ignorefile="" input=""
+	while [[ $# -gt 0 ]]; do
+		case "$1" in
+		--output) output="$2"; shift 2 ;;
+		--ignorefile) ignorefile="$2"; shift 2 ;;
+		--config | --format) shift 2 ;;
+		*) input="$1"; shift ;;
+		esac
+	done
+	[[ -f ${ignorefile} && ${ignorefile} == *.yaml ]] || { echo "stub trivy: convert without a YAML ignore file" >&2; exit 99; }
+	ids="$(sed -nE "s/^[[:space:]]*- id:[[:space:]]*['\"]?([^'\" ]+).*/\1/p" "${ignorefile}" | jq -R . | jq -s .)"
+	jq --argjson ids "${ids}" '.Results |= map(.Vulnerabilities |= map(select(.VulnerabilityID as $id | $ids | index($id) | not)))' \
+		"${input}" >"${output}"
+	exit 0
+fi
+[[ ${command} == image ]] || { echo "stub trivy: unexpected ${command}" >&2; exit 99; }
 output="" reference="" config=unset ignorefile=unset
 while [[ $# -gt 0 ]]; do
 	case "$1" in
@@ -287,11 +305,12 @@ report image "CVE-1|usr/bin/a|" "CVE-3|usr/bin/c|" "CVE-7|usr/bin/z|"
 repo "${work}/basic.yaml"
 run run
 expect "a dry run refreshes" 0 "result=dry-run"
-expect_file "drop, trim, move the anchor, extend" '# Header comment.
+expect_file "drop, move the anchor, extend, never trim" '# Header comment.
 vulnerabilities:
   - id: CVE-1
     paths:
       - usr/bin/a
+      - usr/bin/b
     statement: &why >-
       Upstream'"'"'s binary,
       folded.
@@ -302,50 +321,31 @@ vulnerabilities:
     statement: *why
     expired_at: 2027-03-01'
 expect "the summary lists what was dropped" 0 "- \`CVE-2\`"
-expect "the summary lists what no entry covers" 0 "CVE-7 pkg@1 usr/bin/z"
-
-report image "CVE-1|usr/bin/elsewhere|" "CVE-3|usr/bin/c|"
-run run
-expect_file "an id found at none of its paths is kept whole" '# Header comment.
-vulnerabilities:
-  - id: CVE-1
-    paths:
-      - usr/bin/a
-      - usr/bin/b
-    statement: &why >-
-      Upstream'"'"'s binary,
-      folded.
-    expired_at: 2027-01-14
-  - id: CVE-3
-    paths: &shared
-      - usr/bin/c
-    statement: *why
-    expired_at: 2027-03-01'
+expect "the summary lists a literal path no finding was seen at" 0 "- \`CVE-1\`: \`usr/bin/b\`"
+expect "Trivy's account of what no entry covers is in the summary" 0 "CVE-7 pkg@1 usr/bin/z"
+if grep -qF "CVE-1 pkg@1" <<<"${out}"; then
+	fail_case "a finding the refreshed file covers is not listed as uncovered: ${out}"
+else
+	pass "a finding the refreshed file covers is not listed as uncovered"
+fi
 
 report image "CVE-1|opt/x/package.json|opt/node/undici/package.json"
 printf 'vulnerabilities:\n  - id: CVE-1\n    paths:\n      - opt/node/*/package.json\n      - usr/bin/gone\n    statement: s\n    expired_at: 2026-12-01\n' >"${work}/glob.yaml"
 repo "${work}/glob.yaml"
 run run
-expect_file "a glob matches the package path" 'vulnerabilities:
+expect_file "paths, globs or not, are never trimmed" 'vulnerabilities:
   - id: CVE-1
     paths:
       - opt/node/*/package.json
+      - usr/bin/gone
     statement: s
     expired_at: 2027-01-14'
-
-report image "CVE-1|usr/a|" "CVE-1|usr/bin/b|" "CVE-1|usr/bin/c|"
-printf 'vulnerabilities:\n  - id: CVE-1\n    paths:\n      - usr/**/a\n      - usr/bin/b\n      - usr/bin/gone\n      - opt/*/none\n    statement: s\n    expired_at: 2026-12-01\n' >"${work}/glob.yaml"
-repo "${work}/glob.yaml"
-run run
-expect_file "** matches no segment, and globs are never trimmed" 'vulnerabilities:
-  - id: CVE-1
-    paths:
-      - usr/**/a
-      - usr/bin/b
-      - opt/*/none
-    statement: s
-    expired_at: 2027-01-14'
-expect "a finding outside the entry's paths is uncovered" 0 "CVE-1 pkg@1 usr/bin/c"
+expect "a literal path no finding was seen at is listed" 0 "\`usr/bin/gone\`"
+if grep -qF "\`opt/node/*/package.json\`" <<<"${out}"; then
+	fail_case "a glob is never listed as unseen: ${out}"
+else
+	pass "a glob is never listed as unseen"
+fi
 
 printf 'vulnerabilities:\n  - id: CVE-1\n    statement: &until "2027-01-01"\n    expired_at: 2026-12-20\n  - id: CVE-2\n    statement: s\n    expired_at: *until\n' >"${work}/key.yaml"
 report image "CVE-2|x|"
@@ -356,41 +356,16 @@ expect_file "a moved anchor keeps the alias's key" 'vulnerabilities:
     statement: s
     expired_at: &until "2027-01-01"'
 
-printf 'vulnerabilities:\n  - id: CVE-1\n    paths:\n      - usr/bin/a\n    purls:\n      - pkg:golang/x@1\n    statement: s\n    expired_at: &d2026-12-20 2026-12-20\n' >"${work}/purl.yaml"
-report image "CVE-1|usr/bin/a||pkg:golang/y@1"
-repo "${work}/purl.yaml"
-run run
-expect "a finding whose path matches but purl does not is uncovered" 0 "Not covered by any entry"
-expect_file "an entry whose purls match no finding is dropped" 'vulnerabilities: []'
-report image "CVE-1|usr/bin/a||pkg:golang/x@1"
+printf 'vulnerabilities:\n  - id: CVE-1\n    paths:\n      - usr/bin/a\n    statement: s\n    expired_at: &d2026-12-20 2026-12-20\n' >"${work}/anchor-date.yaml"
+report image "CVE-1|usr/bin/a|"
+repo "${work}/anchor-date.yaml"
 run run
 expect_file "the expiry value changes, not a date in the anchor's name" 'vulnerabilities:
   - id: CVE-1
     paths:
       - usr/bin/a
-    purls:
-      - pkg:golang/x@1
     statement: s
     expired_at: &d2026-12-20 2027-01-14'
-report image "CVE-1|usr/bin/a||pkg:golang/x@1"
-run run
-expect "a finding matching both path and purl refreshes" 0 "result=dry-run"
-if [[ ${status} -ne 0 ]] || grep -qF "Not covered by any entry" <<<"${out}"; then
-	fail_case "a finding matching both path and purl is covered: ${out}"
-else
-	pass "a finding matching both path and purl is covered"
-fi
-
-printf "vulnerabilities:\n  - id: CVE-1\n    paths:\n      - 'usr\\\\/bin'\n    statement: s\n    expired_at: 2026-12-20\n  - id: CVE-2\n    paths:\n      - usr/**/\n    statement: s\n    expired_at: 2026-12-20\n" >"${work}/escape.yaml"
-report image "CVE-1|usr/bin|" "CVE-2|usr|"
-repo "${work}/escape.yaml"
-run run
-expect "an escaped slash and a trailing /**/ match as Trivy's" 0 "result=dry-run"
-if grep -qF "Not covered by any entry" <<<"${out}"; then
-	fail_case "an escaped slash and a trailing /**/ cover their findings: ${out}"
-else
-	pass "an escaped slash and a trailing /**/ cover their findings"
-fi
 
 printf 'vulnerabilities:\n  - id: CVE-1\n    statement: s\n    expired_at: &d 2026-12-20\n  - id: CVE-2\n    statement: *d\n    expired_at: 2027-06-01\n' >"${work}/shared.yaml"
 report image "CVE-1|x|" "CVE-2|x|"
@@ -413,50 +388,6 @@ expect_file "only the due one of two entries with one id is extended" 'vulnerabi
       - usr/bin/b
     statement: s
     expired_at: 2027-06-01'
-
-printf 'vulnerabilities:\n  - id: CVE-1\n    purls:\n      - pkg:golang/x\n    statement: s\n    expired_at: 2026-12-20\n' >"${work}/purlany.yaml"
-report image "CVE-1|usr/bin/a||pkg:golang/x@1"
-repo "${work}/purlany.yaml"
-run run
-expect_file "a purl without a version matches every version" 'vulnerabilities:
-  - id: CVE-1
-    purls:
-      - pkg:golang/x
-    statement: s
-    expired_at: 2027-01-14'
-report image "CVE-1|usr/bin/a||pkg:golang/xy@1"
-run run
-expect_file "a purl of another package does not match" 'vulnerabilities: []'
-printf 'vulnerabilities:\n  - id: CVE-1\n    purls:\n      - pkg:npm/@babel/core\n    statement: s\n    expired_at: 2026-12-20\n' >"${work}/scoped.yaml"
-report image "CVE-1|x||pkg:npm/%40babel/core@7.0.0"
-repo "${work}/scoped.yaml"
-run run
-expect_file "a scoped npm purl matches its encoded, versioned finding" 'vulnerabilities:
-  - id: CVE-1
-    purls:
-      - pkg:npm/@babel/core
-    statement: s
-    expired_at: 2027-01-14'
-printf 'vulnerabilities:\n  - id: CVE-1\n    purls:\n      - pkg:pypi/Django_Utils\n    statement: s\n    expired_at: 2026-12-20\n' >"${work}/pypi.yaml"
-report image "CVE-1|x||pkg:pypi/django-utils@4.2"
-repo "${work}/pypi.yaml"
-run run
-expect_file "a pypi purl matches without case, _ and - alike" 'vulnerabilities:
-  - id: CVE-1
-    purls:
-      - pkg:pypi/Django_Utils
-    statement: s
-    expired_at: 2027-01-14'
-printf 'vulnerabilities:\n  - id: CVE-1\n    purls:\n      - pkg:golang/x?arch=amd64&ARCH=arm64\n    statement: s\n    expired_at: 2026-12-20\n' >"${work}/qual.yaml"
-repo "${work}/qual.yaml"
-run check
-expect "a qualifier given twice in a purl is refused when the file is read" 1 "twice in pkg:golang/x"
-printf 'vulnerabilities:\n  - id: CVE-1\n    purls:\n      - pkg:maven/org.example/Widget\n    statement: s\n    expired_at: 2026-12-20\n' >"${work}/maven.yaml"
-report image "CVE-1|x||pkg:maven/org.example/widget@1"
-repo "${work}/maven.yaml"
-run run
-expect "a loose purl match keeps the entry" 0 "Extended to 2027-01-14"
-expect "but its finding is still listed as uncovered" 0 "Not covered by any entry"
 
 report image
 repo "${work}/basic.yaml"

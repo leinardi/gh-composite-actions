@@ -188,6 +188,30 @@ summary="${work}/summary.md"
 	"${refreshed}" "${summary}" "${reports[@]}" ||
 	fail "refresh.py could not refresh ${ignorefile} (above). Nothing was changed."
 
+# What the refreshed file leaves uncovered is Trivy's to say: each report again, through the
+# refreshed file, as the gate would apply it.
+: >"${work}/uncovered"
+for index in "${!reports[@]}"; do
+	"${trivy_env[@]}" "${trivy}" convert --config "" --ignorefile "${refreshed}" --format json \
+		--output "${work}/left-${index}.json" "${reports[index]}" ||
+		fail "Trivy could not apply the refreshed file to ${images[index]}'s report. Nothing was changed."
+	jq -r '.Results[]? | . as $result | ($result.Vulnerabilities // [])[]
+		| "\(.VulnerabilityID) \(.PkgName)@\(.InstalledVersion) \(if (.PkgPath // "") == "" then $result.Target else .PkgPath end)"' \
+		"${work}/left-${index}.json" >>"${work}/uncovered" ||
+		fail "Trivy's converted report for ${images[index]} is not a Trivy JSON report. Nothing was changed."
+done
+if [[ -s ${work}/uncovered ]]; then
+	{
+		echo
+		echo "**Not covered by any entry**, per Trivy with the refreshed file: the gate fails on these"
+		echo "whatever this pull request does; fix them, or add a reviewed entry by hand:"
+		echo
+		echo '```text'
+		sort -u "${work}/uncovered"
+		echo '```'
+	} >>"${summary}"
+fi
+
 if [[ -n ${GITHUB_STEP_SUMMARY:-} ]]; then
 	{
 		echo "## ${ignorefile} refresh"

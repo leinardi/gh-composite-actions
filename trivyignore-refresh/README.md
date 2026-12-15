@@ -6,35 +6,27 @@ weekly beside the scheduled scan, this action first checks the expiries; once an
 (it expires within `window-days` days, or already has), it scans every image the gate scans with
 the latest Trivy, **without** the ignore file, and rewrites the file:
 
-- an entry whose vulnerability no image carries any more is **dropped**;
-- an entry still found keeps only the **paths** it was found in;
-- a due entry still found gets `expired_at` today plus `extend-days` days.
+- an entry whose vulnerability id (or a vendor id) is in no scanned image any more is **dropped**;
+- a due entry whose id is still found gets `expired_at` today plus `extend-days` days.
 
-It never adds an entry: a finding no entry covers is only listed in the pull request, for a
-person to fix or except. Then it opens a pull request on `branch` with the file and an account of
-each change (or updates the one already open), and the run passes: the pull request is the
-reminder, reviewed and merged like any other. With nothing due it does nothing, not even install
-Trivy.
+Nothing else changes. The action never decides which findings an entry's `paths` or `purls`
+cover, so it never trims them: a literal path no finding of the entry's id was seen at is only
+listed in the pull request, for a person to check. It never adds an entry either. Which findings
+the refreshed file leaves uncovered is Trivy's to say: the saved reports go through
+`trivy convert --ignorefile` with the refreshed file, as the gate would apply it, and whatever is
+left is listed in the pull request, for a person to fix or except. Then the action opens a pull
+request on `branch` with the file and an account of each change (or updates the one already
+open), and the run passes: the pull request is the reminder, reviewed and merged like any other.
+With nothing due it does nothing, not even install Trivy.
 
-The file is edited as text, so comments, anchors and layout survive. When a dropped entry defines an
-anchor others use (`statement: &why`, `paths: &shared`), the anchor moves to the first entry left
-that uses it. Paths shared through an anchor are never trimmed. Only the YAML that Trivy ignore
-files use is read; anything else (flow collections, nested lists, tags, escapes in double-quoted
-scalars, an `expired_at` that is not a one-line date, a due `expired_at` whose anchor other fields
-use) fails the step with nothing changed. A glob with alternatives nested more than eight deep, or
-expanding to more than 64 alternatives, is refused too. Matching stays on the safe side: a literal
-path matches a finding's target or package path exactly, a glob matches as Trivy's doublestar
-patterns do and is never trimmed, an entry with both `paths` and `purls` covers a finding only when
-both match (a purl without a version matches every version of its package, as in Trivy, but its
-subpath must be the same; percent escapes are decoded, so `pkg:npm/@babel/core` matches
-`pkg:npm/%40babel/core@7.0.0`; both must be lists when present; an empty list, like an absent one,
-matches everything, as in Trivy; deciding which entries to keep, package names compare without case,
-and for pypi with `_` and `-` alike, which can only keep an entry, while the list of uncovered
-findings compares them exactly, so it never hides one; a qualifier given twice in an entry's purl
-fails the step as soon as the file is read), an id also matches through
-its vendor ids, and an entry whose id is found but at none of its paths is kept whole. A due entry
-outside `vulnerabilities` (a secret, a licence, a misconfiguration) fails the step, since no image
-scan can verify it.
+The file is edited as text, so comments, anchors and layout survive. When a dropped entry defines
+an anchor others use (`statement: &why`), the anchor moves to the first entry left that uses it,
+under that entry's own key. Only the YAML that Trivy ignore files use is read; anything else (flow
+collections, nested lists, tags, escapes in double-quoted scalars, a plain scalar with `:` in it,
+`paths` or `purls` that are not lists, an `expired_at` that is not a one-line date, a due
+`expired_at` whose anchor other fields use) fails the step with nothing changed. A due entry
+outside `vulnerabilities` (a secret, a licence, a misconfiguration) fails the step too, since no
+image scan can verify it.
 
 The scan is trivy-gate's, less the exceptions: `--config ""`, `--ignorefile ""`, `--scanners
 vuln`, the same `severity` and `ignore-unfixed`, and no `TRIVY_*` variable but the registry

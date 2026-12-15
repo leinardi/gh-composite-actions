@@ -1,9 +1,10 @@
 name: Trivy ignore-file refresh
 description: >-
-  Once an entry of a Trivy ignore file is due (it expires within window-days days, or already has),
+  Once an entry of a Trivy ignore file is due (it expires within window-days, or already has),
   scans the images the gate scans with the latest Trivy, without the ignore file, and opens or
-  updates a pull request that drops the entries no image needs any more, trims their paths, and
-  extends the rest by extend-days days. It never adds an entry.
+  updates a pull request that drops the entries whose vulnerability no image carries any more and
+  extends the rest by extend-days days. It never trims or adds an entry; Trivy lists what the
+  refreshed file leaves uncovered.
 
 inputs:
   github-token:

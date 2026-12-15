@@ -30,10 +30,12 @@
 #       missing or not a real YYYY-MM-DD date, 2 on a file it cannot read safely.
 #   refresh.py apply FILE TODAY WINDOW EXTEND OUT SUMMARY REPORT...
 #       Writes the refreshed file to OUT and a Markdown account to SUMMARY. A vulnerability entry
-#       whose id no report carries is dropped; one still found keeps only the paths it was found
-#       in, and a due one gets expired_at TODAY + EXTEND days. Nothing is ever added: a finding no
-#       entry covers is only listed in SUMMARY. Exit 1 when a due entry is not a vulnerability
-#       (nothing here can verify it), 2 on a file it cannot read safely.
+#       whose id (or a vendor id) no report carries is dropped, and a due one still found gets
+#       expired_at TODAY + EXTEND days. Nothing else changes: paths are never trimmed (a literal
+#       path no finding was seen at is only listed in SUMMARY), and nothing is ever added; which
+#       findings the refreshed file leaves uncovered is Trivy's to say (refresh.sh). Exit 1 when a
+#       due entry is not a vulnerability (nothing here can verify it), 2 on a file it cannot read
+#       safely.
 #   refresh.py body CURRENT SECTION OUT
 #       Writes to OUT the pull request description CURRENT (- for stdin) with its generated
 #       section (between the trivyignore-refresh markers) replaced by SECTION, every other line
@@ -42,17 +44,12 @@
 # The file is edited as text, so its comments, anchors and layout survive; only the YAML subset
 # Trivy ignore files use is read (sections of block-sequence entries with plain or quoted scalars,
 # block-sequence lists, block scalars, anchors and aliases), and anything else is refused (exit 2)
-# rather than guessed at. Matching keeps on the safe side: a literal path matches a finding's
-# target or package path exactly and a glob matches as Trivy's doublestar patterns do (without
-# backtracking), an id also
-# matches through a finding's vendor ids, a glob is never trimmed, and an entry whose id is found
-# but at none of its paths is kept whole.
+# rather than guessed at.
 
 import datetime
 import json
 import re
 import sys
-import urllib.parse
 
 SECTIONS = ("vulnerabilities", "misconfigurations", "secrets", "licenses")
 SECTION_RE = re.compile(r"^(?P<key>[A-Za-z_]+):[ \t]*(?P<rest>.*?)[ \t]*$")
@@ -110,182 +107,6 @@ def scalar(text):
     if rest and not rest.startswith("#"):
         raise Unsafe(f"text after a quoted scalar: {text}")
     return value
-
-
-def is_glob(pattern):
-    return any(char in pattern for char in "*?[{\\")
-
-
-GLOB_LIMIT = 64
-GLOB_DEPTH = 8
-
-
-def parse_glob(pattern):
-    """A path pattern as items: ("lit", char), ("star",), ("any",), ("sep",),
-    ("class", negated, [(low, high)...]) or ("alt", [items...]). A backslash escapes the next
-    character everywhere, inside classes and alternatives too."""
-    length = len(pattern)
-
-    def escaped(index):
-        if index + 1 >= length:
-            raise Unsafe(f"a trailing backslash in path {pattern}")
-        return pattern[index + 1], index + 2
-
-    def parse_class(index):
-        index += 1
-        negated = index < length and pattern[index] in ("!", "^")
-        if negated:
-            index += 1
-        members = []
-        while True:
-            if index >= length:
-                raise Unsafe(f"an unterminated class in path {pattern}")
-            char = pattern[index]
-            if char == "]":
-                if not members:
-                    raise Unsafe(f"an empty class in path {pattern}")
-                return ("class", negated, members), index + 1
-            low, index = escaped(index) if char == "\\" else (char, index + 1)
-            high = low
-            if index + 1 < length and pattern[index] == "-" and pattern[index + 1] != "]":
-                index += 1
-                if pattern[index] == "\\":
-                    high, index = escaped(index)
-                else:
-                    high, index = pattern[index], index + 1
-            members.append((low, high))
-
-    def parse_sequence(index, depth):
-        if depth > GLOB_DEPTH:
-            raise Unsafe(f"alternatives nested deeper than {GLOB_DEPTH} in path {pattern}")
-        items = []
-        while index < length:
-            char = pattern[index]
-            if char == "\\":
-                literal, index = escaped(index)
-                # An escaped slash still separates segments, as in Trivy's matcher.
-                items.append(("sep",) if literal == "/" else ("lit", literal))
-            elif depth and char in ",}":
-                return items, index
-            elif char == "{":
-                options, index = [], index + 1
-                while True:
-                    option, index = parse_sequence(index, depth + 1)
-                    options.append(option)
-                    if index >= length:
-                        raise Unsafe(f"an unterminated alternative in path {pattern}")
-                    index += 1
-                    if pattern[index - 1] == "}":
-                        break
-                items.append(("alt", options))
-            elif char == "[":
-                item, index = parse_class(index)
-                items.append(item)
-            else:
-                items.append({"*": ("star",), "?": ("any",), "/": ("sep",)}.get(char, ("lit", char)))
-                index += 1
-        if depth:
-            raise Unsafe(f"an unterminated alternative in path {pattern}")
-        return items, index
-
-    return parse_sequence(0, 0)[0]
-
-
-def expand(items):
-    """The token sequences an item list stands for, alternatives expanded, at most GLOB_LIMIT."""
-    results = [[]]
-    for item in items:
-        if item[0] != "alt":
-            results = [result + [item] for result in results]
-            continue
-        expanded = []
-        for option in item[1]:
-            for tail in expand(option):
-                for result in results:
-                    expanded.append(result + tail)
-                    if len(expanded) > GLOB_LIMIT:
-                        raise Unsafe(f"a path expands to more than {GLOB_LIMIT} alternatives")
-        results = expanded
-    return results
-
-
-def in_class(char, members):
-    return any(low <= char <= high for low, high in members)
-
-
-def segment_match(tokens, text):
-    """Wildcard matching by dynamic programming: linear in the pattern times the text, never
-    backtracking."""
-    states = [False] * (len(tokens) + 1)
-    states[0] = True
-    for index, token in enumerate(tokens):
-        if token == ("star",) and states[index]:
-            states[index + 1] = True
-    for char in text:
-        following = [False] * (len(tokens) + 1)
-        for index, token in enumerate(tokens):
-            if not states[index]:
-                continue
-            kind = token[0]
-            if kind == "star":
-                following[index] = True
-                following[index + 1] = True
-            elif kind == "any" or (kind == "lit" and token[1] == char) or \
-                    (kind == "class" and in_class(char, token[2]) != token[1]):
-                following[index + 1] = True
-        for index, token in enumerate(tokens):
-            if token == ("star",) and following[index]:
-                following[index + 1] = True
-        states = following
-    return states[len(tokens)]
-
-
-def segments_of(tokens):
-    """Split at separators; a segment that is exactly two stars is None (any segments)."""
-    segments, current = [], []
-    for token in tokens + [("sep",)]:
-        if token != ("sep",):
-            current.append(token)
-            continue
-        if current == [("star",), ("star",)]:
-            segments.append(None)
-        else:
-            collapsed = []
-            for item in current:
-                if item == ("star",) and collapsed and collapsed[-1] == ("star",):
-                    continue
-                collapsed.append(item)
-            segments.append(collapsed)
-        current = []
-    # A trailing slash after ** adds no segment: usr/**/ matches usr.
-    if len(segments) >= 2 and segments[-1] == [] and segments[-2] is None:
-        segments.pop()
-    return segments
-
-
-def glob_match(pattern, path):
-    """Trivy's path patterns (doublestar): ** is any number of whole segments, * and ? stay inside
-    one segment, [...] is a class and {a,b} an alternative."""
-    for expanded in expand(parse_glob(pattern)):
-        segments = path.split("/")
-        tokens = segments_of(expanded)
-        # reach[j]: the first i pattern parts can match the first j path segments.
-        reach = [True] + [False] * len(segments)
-        for token in tokens:
-            following = [False] * (len(segments) + 1)
-            for count in range(len(segments) + 1):
-                if not reach[count]:
-                    continue
-                if token is None:
-                    for rest in range(count, len(segments) + 1):
-                        following[rest] = True
-                    break
-                if count < len(segments) and segment_match(token, segments[count]):
-                    following[count + 1] = True
-            reach = following
-        if reach[len(segments)]:
-            return True
-    return False
 
 
 class Field:
@@ -385,9 +206,6 @@ def parse(text):
             value = resolve(entries, list_key, entry)
             if not isinstance(value, list):
                 raise Unsafe(f"{entry.field('id').value}: {list_key} is not a list")
-            if list_key == "purls":
-                for purl in value:
-                    split_purl(purl, pattern=True)
     return lines, entries, sections
 
 
@@ -507,76 +325,8 @@ def findings_of(paths):
     return found
 
 
-def split_purl(purl, pattern=False, loose=False):
-    """pkg:type/namespace/name@version?qualifiers#subpath as ((type, namespace, name), version,
-    qualifiers, subpath), percent escapes decoded, or None when it is not a package URL. The
-    version is split from the last segment only, so a scoped name such as @babel/core stays a
-    namespace and a name."""
-    if not purl.startswith("pkg:"):
-        return None
-    rest, _, subpath = purl[4:].lstrip("/").partition("#")
-    rest, _, query = rest.partition("?")
-    segments = [segment for segment in rest.split("/") if segment]
-    if len(segments) < 2:
-        return None
-    kind, last = segments[0].lower(), segments[-1]
-    name, _, version = last.rpartition("@") if "@" in last[1:] else (last, "", "")
-    namespace = "/".join(urllib.parse.unquote(segment) for segment in segments[1:-1])
-    qualifiers = {}
-    for pair in query.split("&"):
-        if pair:
-            key, _, value = pair.partition("=")
-            if pattern and key.lower() in qualifiers:
-                raise Unsafe(f"the qualifier {key.lower()!r} twice in {purl}")
-            qualifiers[key.lower()] = urllib.parse.unquote(value)
-    name = urllib.parse.unquote(name)
-    # Loosely, names compare without case (and, for pypi, with _ and - alike), as packageurl-go
-    # normalizes some types: that only decides which entries to keep, so it never drops one Trivy
-    # still applies. The account of uncovered findings compares exactly, so it never hides one.
-    if loose:
-        namespace, name = namespace.lower(), name.lower()
-        if kind == "pypi":
-            name = name.replace("_", "-")
-    return ((kind, namespace, name), urllib.parse.unquote(version), qualifiers,
-            "/".join(urllib.parse.unquote(s) for s in subpath.split("/") if s))
-
-
-def purl_matches(pattern, purl, loose=False):
-    """Trivy's rule: the package must be the same, and the version and each qualifier the
-    pattern sets must match; a pattern without a version matches every version."""
-    want, have = split_purl(pattern, pattern=True, loose=loose), split_purl(purl, loose=loose)
-    if want is None or have is None:
-        return pattern == purl
-    if want[0] != have[0] or want[3] != have[3]:
-        return False
-    if want[1] and want[1] != have[1]:
-        return False
-    return all(have[2].get(key) == value for key, value in want[2].items())
-
-
 def id_matches(entry_id, finding):
     return entry_id == finding[0] or entry_id in finding[1]
-
-
-def path_matches(pattern, finding):
-    places = [place for place in (finding[2], finding[3]) if place]
-    if not is_glob(pattern):
-        return pattern in places
-    return any(glob_match(pattern, place) for place in places)
-
-
-def covered(entries, finding):
-    for entry in entries:
-        if entry.section != "vulnerabilities" or not id_matches(entry.field("id").value, finding):
-            continue
-        paths = resolve(entries, "paths", entry)
-        purls = resolve(entries, "purls", entry)
-        # Trivy requires every filter an entry sets to match; one it does not set matches all.
-        path_ok = not paths or any(path_matches(p, finding) for p in paths)
-        purl_ok = not purls or any(purl_matches(p, finding[4]) for p in purls)
-        if path_ok and purl_ok:
-            return True
-    return False
 
 
 def apply(text, today, window, extend, reports):
@@ -592,40 +342,26 @@ def apply(text, today, window, extend, reports):
     found = findings_of(reports)
     new_date = (today + datetime.timedelta(days=extend)).isoformat()
     replace = {}  # line index -> replacement lines (None: delete)
-    dropped, narrowed, extended, kept_whole = [], [], [], []
+    dropped, extended, unseen = [], [], []
     extended_dates, extended_entries = [], []
     drop_entries = []
     for entry in entries:
         if entry.section != "vulnerabilities":
             continue
         entry_id = entry.field("id").value
-        # A finding the entry's purls leave out is not the entry's: Trivy would not ignore it.
-        entry_purls = resolve(entries, "purls", entry)
-        hits = [f for f in found if id_matches(entry_id, f) and
-                (not entry_purls or any(purl_matches(p, f[4], loose=True) for p in entry_purls))]
+        hits = [f for f in found if id_matches(entry_id, f)]
         if not hits:
             drop_entries.append(entry)
             dropped.append(entry_id)
             continue
-        paths_field = entry.field("paths")
-        if paths_field is not None:
-            paths = resolve(entries, "paths", entry) or []
-            matched = [p for p in paths if any(path_matches(p, f) for f in hits)]
-            if not matched:
-                kept_whole.append(entry_id)
-            elif len(matched) < len(paths):
-                if paths_field.alias or (paths_field.anchor and any(
-                        f.alias == paths_field.anchor for e in entries for f in e.fields.values())):
-                    kept_whole.append(f"{entry_id} (its paths are shared through an anchor)")
-                else:
-                    # A glob is never trimmed: what it matches is Trivy's to decide.
-                    gone = [p for p in paths if p not in matched and not is_glob(p)]
-                    for index in range(paths_field.start + 1, paths_field.end):
-                        line = lines[index]
-                        if not blank_or_comment(line) and scalar(line.strip()[2:]) in gone:
-                            replace[index] = None
-                    if gone:
-                        narrowed.append((entry_id, gone))
+        # Paths are never trimmed: which findings an entry covers is Trivy's to decide. A literal
+        # path no finding of this id was seen at is only reported, for a person to check.
+        places = {place for f in hits for place in (f[2], f[3]) if place}
+        literal = [p for p in (resolve(entries, "paths", entry) or [])
+                   if not any(char in p for char in "*?[{\\")]
+        gone = [p for p in literal if p not in places]
+        if gone:
+            unseen.append((entry_id, gone))
         if entry in due:
             expiry_field = entry.field("expired_at")
             if expiry_field.alias:
@@ -700,11 +436,9 @@ def apply(text, today, window, extend, reports):
     _, after_bad = due_entries(after, today, window)
     if after_bad:
         raise Unsafe("the rewritten file has an entry without a valid expired_at")
-    uncovered = sorted({f[5] for f in found if not covered(after, f)})
     return result, {
-        "due": [e.field("id").value for e in due], "dropped": dropped, "narrowed": narrowed,
-        "extended": extended, "kept_whole": kept_whole, "uncovered": uncovered,
-        "new_date": new_date,
+        "due": [e.field("id").value for e in due], "dropped": dropped, "unseen": unseen,
+        "extended": extended, "new_date": new_date,
     }
 
 
@@ -714,28 +448,17 @@ def summary(account, reports_count):
                "ignore file.")
     out.append("")
     if account["dropped"]:
-        out.append("**Dropped**, no longer found in any scanned image:")
+        out.append("**Dropped**, their vulnerability is in no scanned image any more:")
         out += [f"- `{i}`" for i in account["dropped"]]
-        out.append("")
-    if account["narrowed"]:
-        out.append("**Paths trimmed**, the finding is gone from them:")
-        out += [f"- `{i}`: " + ", ".join(f"`{p}`" for p in gone) for i, gone in account["narrowed"]]
         out.append("")
     if account["extended"]:
         out.append(f"**Extended to {account['new_date']}**, still found:")
         out += [f"- `{i}`" for i in account["extended"]]
         out.append("")
-    if account["kept_whole"]:
-        out.append("**Kept unchanged** (found, but the paths could not be matched safely):")
-        out += [f"- `{i}`" for i in account["kept_whole"]]
-        out.append("")
-    if account["uncovered"]:
-        out.append("**Not covered by any entry**: the gate fails on these whatever this PR does; "
-                   "fix them, or add a reviewed entry by hand:")
-        out.append("")
-        out.append("```text")
-        out += account["uncovered"]
-        out.append("```")
+    if account["unseen"]:
+        out.append("**Paths no finding was seen at**: the refresh never trims paths; remove one by "
+                   "hand if it is really gone:")
+        out += [f"- `{i}`: " + ", ".join(f"`{p}`" for p in gone) for i, gone in account["unseen"]]
         out.append("")
     out.append("Before merging, check that each extended entry's statement is still true (the "
                "versions it names, why it cannot be fixed yet).")
