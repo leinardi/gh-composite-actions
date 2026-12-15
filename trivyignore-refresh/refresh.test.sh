@@ -90,7 +90,8 @@ fail_case() {
 	failures=$((failures + 1))
 }
 
-# report NAME FINDING...: the Trivy report for image NAME; each FINDING is "id|target|pkgpath".
+# report NAME FINDING...: the Trivy report for image NAME; each FINDING is
+# "id|target|pkgpath[|purl]".
 report() {
 	local name="$1" finding first=true
 	shift
@@ -98,11 +99,11 @@ report() {
 	{
 		echo '{"SchemaVersion": 2, "Results": ['
 		for finding in "$@"; do
-			IFS='|' read -r id target pkgpath <<<"${finding}"
+			IFS='|' read -r id target pkgpath purl <<<"${finding}"
 			${first} || echo ','
 			first=false
-			printf '{"Target":"%s","Vulnerabilities":[{"VulnerabilityID":"%s","PkgName":"pkg","InstalledVersion":"1","PkgPath":"%s"}]}' \
-				"${target}" "${id}" "${pkgpath}"
+			printf '{"Target":"%s","Vulnerabilities":[{"VulnerabilityID":"%s","PkgName":"pkg","InstalledVersion":"1","PkgPath":"%s","PkgIdentifier":{"PURL":"%s"}}]}' \
+				"${target}" "${id}" "${pkgpath}" "${purl:-}"
 		done
 		echo ']}'
 	} >"${work}/reports/${name}.json"
@@ -152,6 +153,7 @@ invoke() {
 	local mode="$1"
 	shift
 	(cd "${work}/repo" && env GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 STUB_DIR="${work}" \
+		GITHUB_WORKSPACE="${work}/repo" \
 		TRIVY="${work}/trivy" GH="${work}/gh" TODAY=2026-12-15 RUNNER_TEMP="${work}/tmp" \
 		GITHUB_OUTPUT="${work}/outputs" IMAGES=image DRY_RUN=true GH_TOKEN=token REPOSITORY=acme/app \
 		BASE_BRANCH=main TRIVY_SEVERITY=LOW "$@" bash "${script}" "${mode}")
@@ -244,6 +246,10 @@ expect "an empty severity is refused" 2 "SEVERITY ''"
 
 run run WINDOW_DAYS=010 EXTEND_DAYS=15
 expect "day counts are decimal" 2 "must be at least WINDOW_DAYS (10)"
+run run WINDOW_DAYS=9223372036854775818
+expect "a day count too long to be safe is refused" 2 "is not a whole number up to 3650"
+run validate WINDOW_DAYS=0010 EXTEND_DAYS=0017
+expect "leading zeros stay valid" 0 "The inputs are valid."
 run validate IMAGES=""
 expect "validate refuses what run would" 2 "IMAGES names no image"
 run validate
@@ -339,6 +345,27 @@ expect_file "a moved anchor keeps the alias's key" 'vulnerabilities:
     statement: s
     expired_at: &until "2027-01-01"'
 
+printf 'vulnerabilities:\n  - id: CVE-1\n    paths:\n      - usr/bin/a\n    purls:\n      - pkg:golang/x@1\n    statement: s\n    expired_at: &d2026-12-20 2026-12-20\n' >"${work}/purl.yaml"
+report image "CVE-1|usr/bin/a||pkg:golang/y@1"
+repo "${work}/purl.yaml"
+run run
+expect "a finding whose path matches but purl does not is uncovered" 0 "Not covered by any entry"
+expect_file "the expiry value changes, not a date in the anchor's name" 'vulnerabilities:
+  - id: CVE-1
+    paths:
+      - usr/bin/a
+    purls:
+      - pkg:golang/x@1
+    statement: s
+    expired_at: &d2026-12-20 2027-01-14'
+report image "CVE-1|usr/bin/a||pkg:golang/x@1"
+run run
+if grep -qF "Not covered by any entry" <<<"${out}"; then
+	fail_case "a finding matching both path and purl is covered: ${out}"
+else
+	pass "a finding matching both path and purl is covered"
+fi
+
 report image
 repo "${work}/basic.yaml"
 run run
@@ -393,8 +420,14 @@ own="1111111111111111111111111111111111111111"
 answer GET "repos/acme/app/pulls?state=open&head=acme:trivyignore-refresh&per_page=100" '[{"number": 7, "base": {"ref": "main"}}]'
 answer GET "repos/acme/app/pulls/7/commits?per_page=100" "[{\"commit\": {\"message\": \"chore: x\\n\\nTrivyignore-Refresh-Blob: ${new_blob}\"}}]"
 answer GET "repos/acme/app/contents/.trivyignore.yaml?ref=trivyignore-refresh" "{\"sha\": \"${new_blob}\"}"
+answer PATCH "repos/acme/app/pulls/7" '{}'
 run run DRY_RUN=false
 expect "an open pull request with this file is left" 0 "result=up-to-date"
+if grep -q "^PATCH repos/acme/app/pulls/7" "${work}/calls" && ! grep -qE "^(PUT|POST)" "${work}/calls"; then
+	pass "its description is refreshed, with no new commit"
+else
+	fail_case "its description is refreshed, with no new commit: $(cat "${work}/calls")"
+fi
 
 answer GET "repos/acme/app/pulls/7/commits?per_page=100" "[{\"commit\": {\"message\": \"chore: x\\n\\nTrivyignore-Refresh-Blob: ${own}\"}}]"
 answer GET "repos/acme/app/contents/.trivyignore.yaml?ref=trivyignore-refresh" "{\"sha\": \"${own}\"}"

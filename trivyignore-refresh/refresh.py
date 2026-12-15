@@ -39,7 +39,8 @@
 # Trivy ignore files use is read (sections of block-sequence entries with plain or quoted scalars,
 # block-sequence lists, block scalars, anchors and aliases), and anything else is refused (exit 2)
 # rather than guessed at. Matching keeps on the safe side: a literal path matches a finding's
-# target or package path exactly and a glob matches as Trivy's doublestar patterns do, an id also
+# target or package path exactly and a glob matches as Trivy's doublestar patterns do (without
+# backtracking), an id also
 # matches through a finding's vendor ids, a glob is never trimmed, and an entry whose id is found
 # but at none of its paths is kept whole.
 
@@ -106,52 +107,132 @@ def is_glob(pattern):
     return any(char in pattern for char in "*?[{\\")
 
 
-def glob_regex(pattern):
-    """Trivy's path patterns (doublestar): ** is any number of whole segments, * and ? stay
-    inside one segment, [...] is a class and {a,b} an alternative."""
-    out, index, depth = [], 0, 0
-    while index < len(pattern):
-        char = pattern[index]
-        at_segment_start = index == 0 or pattern[index - 1] == "/"
-        if pattern.startswith("**", index) and at_segment_start and \
-                (index + 2 == len(pattern) or pattern[index + 2] == "/"):
-            if index + 2 == len(pattern):
-                out.append(".*")
-                index += 2
-            else:
-                out.append("(?:.*/)?")
-                index += 3
-            continue
-        if char == "*":
-            out.append("[^/]*")
-        elif char == "?":
-            out.append("[^/]")
-        elif char == "[":
-            end = pattern.find("]", index + 2)
-            if end < 0:
-                raise Unsafe(f"an unterminated class in path {pattern}")
-            body = pattern[index + 1 : end]
-            if body[:1] in ("!", "^"):
-                body = "^" + body[1:]
-            out.append("[" + body.replace("\\", "\\\\") + "]")
-            index = end
-        elif char == "{":
-            out.append("(?:")
+def expand_braces(pattern, limit=64):
+    """{a,b} alternatives, expanded into whole patterns (at most limit of them)."""
+    start = pattern.find("{")
+    if start < 0:
+        return [pattern]
+    depth = 0
+    for index in range(start, len(pattern)):
+        if pattern[index] == "{":
             depth += 1
-        elif char == "}" and depth:
-            out.append(")")
+        elif pattern[index] == "}":
             depth -= 1
-        elif char == "," and depth:
-            out.append("|")
-        elif char == "\\" and index + 1 < len(pattern):
-            index += 1
-            out.append(re.escape(pattern[index]))
-        else:
-            out.append(re.escape(char))
-        index += 1
-    if depth:
+            if depth == 0:
+                break
+    else:
         raise Unsafe(f"an unterminated alternative in path {pattern}")
-    return re.compile("".join(out))
+    options, depth, last = [], 0, start + 1
+    for position in range(start + 1, index):
+        char = pattern[position]
+        if char == "{":
+            depth += 1
+        elif char == "}":
+            depth -= 1
+        elif char == "," and depth == 0:
+            options.append(pattern[last:position])
+            last = position + 1
+    options.append(pattern[last:index])
+    out = []
+    for option in options:
+        out.extend(expand_braces(pattern[:start] + option + pattern[index + 1 :], limit))
+        if len(out) > limit:
+            raise Unsafe(f"path {pattern} expands to more than {limit} alternatives")
+    return out
+
+
+def segment_tokens(segment):
+    """A segment pattern as tokens: ("*",), ("?",), ("class", negated, body) or ("lit", char)."""
+    tokens, index = [], 0
+    while index < len(segment):
+        char = segment[index]
+        if char == "*":
+            if not tokens or tokens[-1] != ("*",):
+                tokens.append(("*",))
+        elif char == "?":
+            tokens.append(("?",))
+        elif char == "[":
+            end = segment.find("]", index + 2)
+            if end < 0:
+                raise Unsafe(f"an unterminated class in path segment {segment}")
+            body = segment[index + 1 : end]
+            negated = body[:1] in ("!", "^")
+            tokens.append(("class", negated, body[1:] if negated else body))
+            index = end
+        elif char == "\\" and index + 1 < len(segment):
+            index += 1
+            tokens.append(("lit", segment[index]))
+        else:
+            tokens.append(("lit", char))
+        index += 1
+    return tokens
+
+
+def in_class(char, body):
+    index = 0
+    while index < len(body):
+        if index + 2 < len(body) and body[index + 1] == "-":
+            if body[index] <= char <= body[index + 2]:
+                return True
+            index += 3
+        else:
+            if body[index] == char:
+                return True
+            index += 1
+    return False
+
+
+def segment_match(tokens, text):
+    """Wildcard matching by dynamic programming: linear in the pattern times the text, never
+    backtracking."""
+    states = [False] * (len(tokens) + 1)
+    states[0] = True
+    for index, token in enumerate(tokens):
+        if token == ("*",) and states[index]:
+            states[index + 1] = True
+    for char in text:
+        following = [False] * (len(tokens) + 1)
+        for index, token in enumerate(tokens):
+            if not states[index]:
+                continue
+            kind = token[0]
+            if kind == "*":
+                following[index] = True
+                following[index + 1] = True
+            elif kind == "?" or (kind == "lit" and token[1] == char) or \
+                    (kind == "class" and in_class(char, token[2]) != token[1]):
+                following[index + 1] = True
+        for index, token in enumerate(tokens):
+            if token == ("*",) and following[index]:
+                following[index + 1] = True
+        states = following
+    return states[len(tokens)]
+
+
+def glob_match(pattern, path):
+    """Trivy's path patterns (doublestar): ** is any number of whole segments, * and ? stay inside
+    one segment, [...] is a class and {a,b} an alternative."""
+    for expanded in expand_braces(pattern):
+        parts = expanded.split("/")
+        segments = path.split("/")
+        tokens = [None if part == "**" else segment_tokens(part) for part in parts]
+        # reach[j]: the first i pattern parts can match the first j path segments.
+        reach = [True] + [False] * len(segments)
+        for token in tokens:
+            following = [False] * (len(segments) + 1)
+            for count in range(len(segments) + 1):
+                if not reach[count]:
+                    continue
+                if token is None:
+                    for rest in range(count, len(segments) + 1):
+                        following[rest] = True
+                    break
+                if count < len(segments) and segment_match(token, segments[count]):
+                    following[count + 1] = True
+            reach = following
+        if reach[len(segments)]:
+            return True
+    return False
 
 
 class Field:
@@ -370,8 +451,7 @@ def path_matches(pattern, finding):
     places = [place for place in (finding[2], finding[3]) if place]
     if not is_glob(pattern):
         return pattern in places
-    regex = glob_regex(pattern)
-    return any(regex.fullmatch(place) for place in places)
+    return any(glob_match(pattern, place) for place in places)
 
 
 def covered(entries, finding):
@@ -402,6 +482,7 @@ def apply(text, today, window, extend, reports):
     new_date = (today + datetime.timedelta(days=extend)).isoformat()
     replace = {}  # line index -> replacement lines (None: delete)
     dropped, narrowed, extended, kept_whole = [], [], [], []
+    extended_dates = []
     drop_entries = []
     for entry in entries:
         if entry.section != "vulnerabilities":
@@ -436,7 +517,14 @@ def apply(text, today, window, extend, reports):
             if expiry_field.alias:
                 raise Unsafe(f"line {expiry_field.start + 1}: expired_at through an alias")
             old = lines[expiry_field.start]
-            replace[expiry_field.start] = [re.sub(r"\d{4}-\d{2}-\d{2}", new_date, old, count=1)]
+            # The value, after the key and an anchor: never a date inside the anchor's name.
+            new, count = re.subn(
+                r"^(\s*(?:-\s+)?expired_at:[ \t]+(?:&[^\s]+[ \t]+)?)(['\"]?)\d{4}-\d{2}-\d{2}\2",
+                lambda match: f"{match.group(1)}{match.group(2)}{new_date}{match.group(2)}", old, count=1)
+            if count != 1:
+                raise Unsafe(f"line {expiry_field.start + 1}: cannot find the expiry date to replace")
+            replace[expiry_field.start] = [new]
+            extended_dates.append((expiry_field.start, new_date))
             extended.append(entry_id)
     # A dropped entry's anchors move to the first entry left that uses them.
     for entry in drop_entries:
@@ -486,6 +574,9 @@ def apply(text, today, window, extend, reports):
     for entry in after:
         for key in ("paths", "purls", "expired_at", "statement"):
             resolve(after, key, entry)
+    for entry in after:
+        if entry.field("id").value in extended and resolve(after, "expired_at", entry) != new_date:
+            raise Unsafe(f"{entry.field('id').value}'s expiry did not become {new_date}")
     _, after_bad = due_entries(after, today, window)
     if after_bad:
         raise Unsafe("the rewritten file has an entry without a valid expired_at")

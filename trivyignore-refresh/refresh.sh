@@ -68,8 +68,9 @@ window="${WINDOW_DAYS-10}"
 extend="${EXTEND_DAYS-30}"
 today="${TODAY:-$(date -u +%F)}"
 [[ -n ${ignorefile} ]] || usage_error "IGNOREFILE is empty."
-[[ ${window} =~ ^[0-9]+$ ]] || usage_error "WINDOW_DAYS '${window}' is not a whole number."
-[[ ${extend} =~ ^[0-9]+$ ]] || usage_error "EXTEND_DAYS '${extend}' is not a whole number."
+# At most four significant digits, checked before any arithmetic could wrap a longer one.
+[[ ${window} =~ ^0*[0-9]{1,4}$ ]] || usage_error "WINDOW_DAYS '${window}' is not a whole number up to 3650."
+[[ ${extend} =~ ^0*[0-9]{1,4}$ ]] || usage_error "EXTEND_DAYS '${extend}' is not a whole number up to 3650."
 # Decimal, as refresh.py reads them: Bash would take 010 for octal 8.
 window=$((10#${window}))
 extend=$((10#${extend}))
@@ -230,6 +231,12 @@ base="${BASE_BRANCH:-${default}}"
 title="${commit_message%%$'\n'*}"
 trailer="Trivyignore-Refresh-Blob: ${new_blob}"
 
+{
+	cat "${summary}"
+	echo
+	echo "Opened by the scheduled scan's trivyignore-refresh (leinardi/gh-composite-actions). Its next run commits on top of this branch while only its own commits are here; a commit of anyone else's stops it from touching the pull request."
+} >"${work}/body.md"
+
 pulls="$(api "repos/${REPOSITORY}/pulls?state=open&head=${owner}:${branch}&per_page=100")" ||
 	fail "Could not list the open pull requests from ${branch}. Nothing was changed."
 jq -e 'type == "array"' <<<"${pulls}" >/dev/null 2>&1 ||
@@ -261,6 +268,9 @@ elif ((count == 1)); then
 	[[ ${last} != foreign && ${last} == "${current}" ]] ||
 		left_alone "Pull request #${number} on ${branch} has commits this action did not make."
 	if [[ ${current} == "${new_blob}" ]]; then
+		# The file is there; its description may not be, if an earlier run failed after the commit.
+		api -X PATCH "repos/${REPOSITORY}/pulls/${number}" -F body=@"${work}/body.md" >/dev/null ||
+			fail "Pull request #${number} already proposes this file, but its description could not be updated."
 		echo "Pull request #${number} already proposes this file."
 		output "result=up-to-date"
 		output "pr-number=${number}"
@@ -285,11 +295,6 @@ jq -n --arg message "${commit_message}"$'\n\n'"${trailer}" --arg branch "${branc
 api -X PUT "repos/${REPOSITORY}/contents/${ignorefile}" --input "${work}/put.json" >/dev/null ||
 	fail "Could not commit ${ignorefile} to ${branch} (it may have changed since it was read). No pull request was opened or changed."
 
-{
-	cat "${summary}"
-	echo
-	echo "Opened by the scheduled scan's trivyignore-refresh (leinardi/gh-composite-actions). Its next run commits on top of this branch while only its own commits are here; a commit of anyone else's stops it from touching the pull request."
-} >"${work}/body.md"
 if [[ -n ${number} ]]; then
 	api -X PATCH "repos/${REPOSITORY}/pulls/${number}" -F body=@"${work}/body.md" >/dev/null ||
 		fail "Committed to ${branch}, but could not update pull request #${number}'s description."
