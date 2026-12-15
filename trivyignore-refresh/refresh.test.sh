@@ -266,7 +266,9 @@ rmdir "${work}/repo/trivy"
 for bad in 'vulnerabilities:\n  unexpected: value\n' \
 	'vulnerabilities:\n  - id: "CVE-\\x31"\n    expired_at: 2027-01-01\n' \
 	'vulnerabilities:\n  - id: CVE-1\n    expired_at: |-\n      2026-12-20\n' \
-	'vulnerabilities:\n  - id: CVE-1\n    statement: a: b\n    expired_at: 2027-01-01\n'; do
+	'vulnerabilities:\n  - id: CVE-1\n    statement: a: b\n    expired_at: 2027-01-01\n' \
+	'vulnerabilities:\n  - id: CVE-1\n    purls: pkg:golang/x@10\n    expired_at: 2027-01-01\n' \
+	'vulnerabilities:\n  - id: CVE-1\n    paths: &p usr/bin/a\n    expired_at: 2027-01-01\n  - id: CVE-2\n    paths: *p\n    expired_at: 2027-01-01\n'; do
 	printf '%b' "${bad}" >"${work}/bad.yaml"
 	repo "${work}/bad.yaml"
 	run check
@@ -408,6 +410,20 @@ expect_file "only the due one of two entries with one id is extended" 'vulnerabi
       - usr/bin/b
     statement: s
     expired_at: 2027-06-01'
+
+printf 'vulnerabilities:\n  - id: CVE-1\n    purls:\n      - pkg:golang/x\n    statement: s\n    expired_at: 2026-12-20\n' >"${work}/purlany.yaml"
+report image "CVE-1|usr/bin/a||pkg:golang/x@1"
+repo "${work}/purlany.yaml"
+run run
+expect_file "a purl without a version matches every version" 'vulnerabilities:
+  - id: CVE-1
+    purls:
+      - pkg:golang/x
+    statement: s
+    expired_at: 2027-01-14'
+report image "CVE-1|usr/bin/a||pkg:golang/xy@1"
+run run
+expect_file "a purl of another package does not match" 'vulnerabilities: []'
 
 report image
 repo "${work}/basic.yaml"

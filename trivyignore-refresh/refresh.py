@@ -376,6 +376,12 @@ def parse(text):
             end += 1
         entries.extend(parse_section(lines, key, index, end))
         index = end
+    # paths and purls are lists, also through an alias: a scalar would match as text.
+    for entry in entries:
+        for list_key in ("paths", "purls"):
+            value = resolve(entries, list_key, entry)
+            if value not in (None, "") and not isinstance(value, list):
+                raise Unsafe(f"{entry.field('id').value}: {list_key} is not a list")
     return lines, entries, sections
 
 
@@ -495,6 +501,31 @@ def findings_of(paths):
     return found
 
 
+def split_purl(purl):
+    """pkg:type/namespace/name@version?qualifiers#subpath as (type/namespace/name, version,
+    qualifiers, subpath), or None when it is not a package URL."""
+    if not purl.startswith("pkg:"):
+        return None
+    rest, _, subpath = purl[4:].partition("#")
+    rest, _, query = rest.partition("?")
+    path, _, version = rest.partition("@")
+    qualifiers = dict(pair.partition("=")[::2] for pair in query.split("&") if pair)
+    return path.strip("/"), version, qualifiers, subpath.strip("/")
+
+
+def purl_matches(pattern, purl):
+    """Trivy's rule: the package must be the same, and the version and each qualifier the
+    pattern sets must match; a pattern without a version matches every version."""
+    want, have = split_purl(pattern), split_purl(purl)
+    if want is None or have is None:
+        return pattern == purl
+    if want[0] != have[0] or want[3] != have[3]:
+        return False
+    if want[1] and want[1] != have[1]:
+        return False
+    return all(have[2].get(key) == value for key, value in want[2].items())
+
+
 def id_matches(entry_id, finding):
     return entry_id == finding[0] or entry_id in finding[1]
 
@@ -514,7 +545,7 @@ def covered(entries, finding):
         purls = resolve(entries, "purls", entry)
         # Trivy requires every filter an entry sets to match; one it does not set matches all.
         path_ok = not paths or any(path_matches(p, finding) for p in paths)
-        purl_ok = not purls or finding[4] in purls
+        purl_ok = not purls or any(purl_matches(p, finding[4]) for p in purls)
         if path_ok and purl_ok:
             return True
     return False
@@ -542,7 +573,8 @@ def apply(text, today, window, extend, reports):
         entry_id = entry.field("id").value
         # A finding the entry's purls leave out is not the entry's: Trivy would not ignore it.
         entry_purls = resolve(entries, "purls", entry)
-        hits = [f for f in found if id_matches(entry_id, f) and (not entry_purls or f[4] in entry_purls)]
+        hits = [f for f in found if id_matches(entry_id, f) and
+                (not entry_purls or any(purl_matches(p, f[4]) for p in entry_purls))]
         if not hits:
             drop_entries.append(entry)
             dropped.append(entry_id)
