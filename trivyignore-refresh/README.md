@@ -25,7 +25,8 @@ use) fails the step with nothing changed. A glob with alternatives nested more t
 expanding to more than 64 alternatives, is refused too. Matching stays on the safe side: a literal
 path matches a finding's target or package path exactly, a glob matches as Trivy's doublestar
 patterns do and is never trimmed, an entry with both `paths` and `purls` covers a finding only when
-both match, an id also matches through its vendor ids, and an entry whose id is found but at none of
+both match (a purl without a version matches every version of its package, as in Trivy; both must
+be lists), an id also matches through its vendor ids, and an entry whose id is found but at none of
 its paths is kept whole. A due entry outside `vulnerabilities` (a secret, a licence, a
 misconfiguration) fails the step, since no image scan can verify it.
 
