@@ -34,6 +34,9 @@
 #       in, and a due one gets expired_at TODAY + EXTEND days. Nothing is ever added: a finding no
 #       entry covers is only listed in SUMMARY. Exit 1 when a due entry is not a vulnerability
 #       (nothing here can verify it), 2 on a file it cannot read safely.
+#   refresh.py body CURRENT SECTION OUT
+#       Writes to OUT the pull request description CURRENT with its generated section (between
+#       the trivyignore-refresh markers) replaced by SECTION, every other line kept.
 #
 # The file is edited as text, so its comments, anchors and layout survive; only the YAML subset
 # Trivy ignore files use is read (sections of block-sequence entries with plain or quoted scalars,
@@ -107,79 +110,100 @@ def is_glob(pattern):
     return any(char in pattern for char in "*?[{\\")
 
 
-def expand_braces(pattern, limit=64):
-    """{a,b} alternatives, expanded into whole patterns (at most limit of them)."""
-    start = pattern.find("{")
-    if start < 0:
-        return [pattern]
-    depth = 0
-    for index in range(start, len(pattern)):
-        if pattern[index] == "{":
-            depth += 1
-        elif pattern[index] == "}":
-            depth -= 1
-            if depth == 0:
-                break
-    else:
-        raise Unsafe(f"an unterminated alternative in path {pattern}")
-    options, depth, last = [], 0, start + 1
-    for position in range(start + 1, index):
-        char = pattern[position]
-        if char == "{":
-            depth += 1
-        elif char == "}":
-            depth -= 1
-        elif char == "," and depth == 0:
-            options.append(pattern[last:position])
-            last = position + 1
-    options.append(pattern[last:index])
-    out = []
-    for option in options:
-        out.extend(expand_braces(pattern[:start] + option + pattern[index + 1 :], limit))
-        if len(out) > limit:
-            raise Unsafe(f"path {pattern} expands to more than {limit} alternatives")
-    return out
+GLOB_LIMIT = 64
+GLOB_DEPTH = 8
 
 
-def segment_tokens(segment):
-    """A segment pattern as tokens: ("*",), ("?",), ("class", negated, body) or ("lit", char)."""
-    tokens, index = [], 0
-    while index < len(segment):
-        char = segment[index]
-        if char == "*":
-            if not tokens or tokens[-1] != ("*",):
-                tokens.append(("*",))
-        elif char == "?":
-            tokens.append(("?",))
-        elif char == "[":
-            end = segment.find("]", index + 2)
-            if end < 0:
-                raise Unsafe(f"an unterminated class in path segment {segment}")
-            body = segment[index + 1 : end]
-            negated = body[:1] in ("!", "^")
-            tokens.append(("class", negated, body[1:] if negated else body))
-            index = end
-        elif char == "\\" and index + 1 < len(segment):
-            index += 1
-            tokens.append(("lit", segment[index]))
-        else:
-            tokens.append(("lit", char))
+def parse_glob(pattern):
+    """A path pattern as items: ("lit", char), ("star",), ("any",), ("sep",),
+    ("class", negated, [(low, high)...]) or ("alt", [items...]). A backslash escapes the next
+    character everywhere, inside classes and alternatives too."""
+    length = len(pattern)
+
+    def escaped(index):
+        if index + 1 >= length:
+            raise Unsafe(f"a trailing backslash in path {pattern}")
+        return pattern[index + 1], index + 2
+
+    def parse_class(index):
         index += 1
-    return tokens
-
-
-def in_class(char, body):
-    index = 0
-    while index < len(body):
-        if index + 2 < len(body) and body[index + 1] == "-":
-            if body[index] <= char <= body[index + 2]:
-                return True
-            index += 3
-        else:
-            if body[index] == char:
-                return True
+        negated = index < length and pattern[index] in ("!", "^")
+        if negated:
             index += 1
-    return False
+        members = []
+        while True:
+            if index >= length:
+                raise Unsafe(f"an unterminated class in path {pattern}")
+            char = pattern[index]
+            if char == "]":
+                if not members:
+                    raise Unsafe(f"an empty class in path {pattern}")
+                return ("class", negated, members), index + 1
+            low, index = escaped(index) if char == "\\" else (char, index + 1)
+            high = low
+            if index + 1 < length and pattern[index] == "-" and pattern[index + 1] != "]":
+                index += 1
+                if pattern[index] == "\\":
+                    high, index = escaped(index)
+                else:
+                    high, index = pattern[index], index + 1
+            members.append((low, high))
+
+    def parse_sequence(index, depth):
+        if depth > GLOB_DEPTH:
+            raise Unsafe(f"alternatives nested deeper than {GLOB_DEPTH} in path {pattern}")
+        items = []
+        while index < length:
+            char = pattern[index]
+            if char == "\\":
+                literal, index = escaped(index)
+                items.append(("lit", literal))
+            elif depth and char in ",}":
+                return items, index
+            elif char == "{":
+                options, index = [], index + 1
+                while True:
+                    option, index = parse_sequence(index, depth + 1)
+                    options.append(option)
+                    if index >= length:
+                        raise Unsafe(f"an unterminated alternative in path {pattern}")
+                    index += 1
+                    if pattern[index - 1] == "}":
+                        break
+                items.append(("alt", options))
+            elif char == "[":
+                item, index = parse_class(index)
+                items.append(item)
+            else:
+                items.append({"*": ("star",), "?": ("any",), "/": ("sep",)}.get(char, ("lit", char)))
+                index += 1
+        if depth:
+            raise Unsafe(f"an unterminated alternative in path {pattern}")
+        return items, index
+
+    return parse_sequence(0, 0)[0]
+
+
+def expand(items):
+    """The token sequences an item list stands for, alternatives expanded, at most GLOB_LIMIT."""
+    results = [[]]
+    for item in items:
+        if item[0] != "alt":
+            results = [result + [item] for result in results]
+            continue
+        expanded = []
+        for option in item[1]:
+            for tail in expand(option):
+                for result in results:
+                    expanded.append(result + tail)
+                    if len(expanded) > GLOB_LIMIT:
+                        raise Unsafe(f"a path expands to more than {GLOB_LIMIT} alternatives")
+        results = expanded
+    return results
+
+
+def in_class(char, members):
+    return any(low <= char <= high for low, high in members)
 
 
 def segment_match(tokens, text):
@@ -188,7 +212,7 @@ def segment_match(tokens, text):
     states = [False] * (len(tokens) + 1)
     states[0] = True
     for index, token in enumerate(tokens):
-        if token == ("*",) and states[index]:
+        if token == ("star",) and states[index]:
             states[index + 1] = True
     for char in text:
         following = [False] * (len(tokens) + 1)
@@ -196,26 +220,45 @@ def segment_match(tokens, text):
             if not states[index]:
                 continue
             kind = token[0]
-            if kind == "*":
+            if kind == "star":
                 following[index] = True
                 following[index + 1] = True
-            elif kind == "?" or (kind == "lit" and token[1] == char) or \
+            elif kind == "any" or (kind == "lit" and token[1] == char) or \
                     (kind == "class" and in_class(char, token[2]) != token[1]):
                 following[index + 1] = True
         for index, token in enumerate(tokens):
-            if token == ("*",) and following[index]:
+            if token == ("star",) and following[index]:
                 following[index + 1] = True
         states = following
     return states[len(tokens)]
 
 
+def segments_of(tokens):
+    """Split at separators; a segment that is exactly two stars is None (any segments)."""
+    segments, current = [], []
+    for token in tokens + [("sep",)]:
+        if token != ("sep",):
+            current.append(token)
+            continue
+        if current == [("star",), ("star",)]:
+            segments.append(None)
+        else:
+            collapsed = []
+            for item in current:
+                if item == ("star",) and collapsed and collapsed[-1] == ("star",):
+                    continue
+                collapsed.append(item)
+            segments.append(collapsed)
+        current = []
+    return segments
+
+
 def glob_match(pattern, path):
     """Trivy's path patterns (doublestar): ** is any number of whole segments, * and ? stay inside
     one segment, [...] is a class and {a,b} an alternative."""
-    for expanded in expand_braces(pattern):
-        parts = expanded.split("/")
+    for expanded in expand(parse_glob(pattern)):
         segments = path.split("/")
-        tokens = [None if part == "**" else segment_tokens(part) for part in parts]
+        tokens = segments_of(expanded)
         # reach[j]: the first i pattern parts can match the first j path segments.
         reach = [True] + [False] * len(segments)
         for token in tokens:
@@ -482,7 +525,7 @@ def apply(text, today, window, extend, reports):
     new_date = (today + datetime.timedelta(days=extend)).isoformat()
     replace = {}  # line index -> replacement lines (None: delete)
     dropped, narrowed, extended, kept_whole = [], [], [], []
-    extended_dates = []
+    extended_dates, extended_entries = [], []
     drop_entries = []
     for entry in entries:
         if entry.section != "vulnerabilities":
@@ -516,6 +559,10 @@ def apply(text, today, window, extend, reports):
             expiry_field = entry.field("expired_at")
             if expiry_field.alias:
                 raise Unsafe(f"line {expiry_field.start + 1}: expired_at through an alias")
+            if expiry_field.anchor and any(f.alias == expiry_field.anchor
+                                           for e in entries for f in e.fields.values()):
+                raise Unsafe(f"line {expiry_field.start + 1}: the expiry is shared through "
+                             f"&{expiry_field.anchor}, so extending it would change its other uses")
             old = lines[expiry_field.start]
             # The value, after the key and an anchor: never a date inside the anchor's name.
             new, count = re.subn(
@@ -526,6 +573,7 @@ def apply(text, today, window, extend, reports):
             replace[expiry_field.start] = [new]
             extended_dates.append((expiry_field.start, new_date))
             extended.append(entry_id)
+            extended_entries.append(entry)
     # A dropped entry's anchors move to the first entry left that uses them.
     for entry in drop_entries:
         for field in entry.fields.values():
@@ -574,9 +622,10 @@ def apply(text, today, window, extend, reports):
     for entry in after:
         for key in ("paths", "purls", "expired_at", "statement"):
             resolve(after, key, entry)
-    for entry in after:
-        if entry.field("id").value in extended and resolve(after, "expired_at", entry) != new_date:
-            raise Unsafe(f"{entry.field('id').value}'s expiry did not become {new_date}")
+    after_vulns = [e for e in after if e.section == "vulnerabilities"]
+    for before, now in zip(left, after_vulns):
+        if before in extended_entries and resolve(after, "expired_at", now) != new_date:
+            raise Unsafe(f"{now.field('id').value}'s expiry did not become {new_date}")
     _, after_bad = due_entries(after, today, window)
     if after_bad:
         raise Unsafe("the rewritten file has an entry without a valid expired_at")
@@ -622,6 +671,20 @@ def summary(account, reports_count):
     return "\n".join(out) + "\n"
 
 
+BODY_START = "<!-- trivyignore-refresh:start -->"
+BODY_END = "<!-- trivyignore-refresh:end -->"
+
+
+def merge_body(current, section):
+    """The pull request description with its generated section replaced by section, and every
+    line outside it kept; a description without the section gets it appended."""
+    generated = f"{BODY_START}\n{section.rstrip()}\n{BODY_END}"
+    start, end = current.find(BODY_START), current.find(BODY_END)
+    if start >= 0 and end > start:
+        return current[:start] + generated + current[end + len(BODY_END) :]
+    return (current.rstrip() + "\n\n" + generated) if current.strip() else generated
+
+
 def main(argv):
     try:
         if len(argv) == 4 and argv[0] == "check":
@@ -652,11 +715,21 @@ def main(argv):
             with open(argv[6], "w", encoding="utf-8") as handle:
                 handle.write(summary(account, len(argv[7:])))
             return 0
+        if len(argv) == 4 and argv[0] == "body":
+            current = open(argv[1], encoding="utf-8").read()
+            section = open(argv[2], encoding="utf-8").read()
+            with open(argv[3], "w", encoding="utf-8") as handle:
+                handle.write(merge_body(current, section))
+            return 0
         print("usage: refresh.py check FILE TODAY WINDOW | "
-              "apply FILE TODAY WINDOW EXTEND OUT SUMMARY REPORT...", file=sys.stderr)
+              "apply FILE TODAY WINDOW EXTEND OUT SUMMARY REPORT... | body CURRENT SECTION OUT",
+              file=sys.stderr)
         return 2
     except Unsafe as error:
         print(f"::error::{argv[1]}: {error}. Nothing was changed.", file=sys.stderr)
+        return 2
+    except RecursionError:
+        print(f"::error::{argv[1]}: nested too deeply to read safely. Nothing was changed.", file=sys.stderr)
         return 2
     except (ValueError, OSError, json.JSONDecodeError) as error:
         print(f"::error::{error}. Nothing was changed.", file=sys.stderr)

@@ -16,17 +16,17 @@ each change (or updates the one already open), and the run passes: the pull requ
 reminder, reviewed and merged like any other. With nothing due it does nothing, not even install
 Trivy.
 
-The file is edited as text, so comments, anchors and layout survive. When a dropped entry defines
-an anchor others use (`statement: &why`, `paths: &shared`), the anchor moves to the first entry
-left that uses it. Paths shared through an anchor are never trimmed. Only the YAML that Trivy
-ignore files use is read; anything else (flow collections, nested lists, tags, escapes in
-double-quoted scalars, an `expired_at` that is not a one-line date) fails the step with nothing
-changed. Matching stays on the safe side: a literal path matches a finding's target or package path
-exactly, a glob matches as Trivy's doublestar patterns do and is never trimmed, an entry with both
-`paths` and `purls` covers a finding only when both match, an id also matches through its vendor
-ids, and an entry whose id is found but at none of its paths is kept whole. A due entry outside
-`vulnerabilities` (a secret, a licence, a misconfiguration) fails the step, since no image scan can
-verify it.
+The file is edited as text, so comments, anchors and layout survive. When a dropped entry defines an
+anchor others use (`statement: &why`, `paths: &shared`), the anchor moves to the first entry left
+that uses it. Paths shared through an anchor are never trimmed. Only the YAML that Trivy ignore
+files use is read; anything else (flow collections, nested lists, tags, escapes in double-quoted
+scalars, an `expired_at` that is not a one-line date, a due `expired_at` whose anchor other fields
+use) fails the step with nothing changed. Matching stays on the safe side: a literal path matches a
+finding's target or package path exactly, a glob matches as Trivy's doublestar patterns do and is
+never trimmed, an entry with both `paths` and `purls` covers a finding only when both match, an id
+also matches through its vendor ids, and an entry whose id is found but at none of its paths is kept
+whole. A due entry outside `vulnerabilities` (a secret, a licence, a misconfiguration) fails the
+step, since no image scan can verify it.
 
 The scan is trivy-gate's, less the exceptions: `--config ""`, `--ignorefile ""`, `--scanners
 vuln`, the same `severity` and `ignore-unfixed`, and no `TRIVY_*` variable but the registry
@@ -34,15 +34,17 @@ credentials.
 
 ## The pull request
 
-Every commit the action makes carries a `Trivyignore-Refresh-Blob: <sha>` trailer naming the blob
-it wrote, and goes through the contents API, so the commit is the token's identity. An open pull
+Every commit the action makes carries a `Trivyignore-Refresh-Blob: <sha>` trailer naming the blob it
+wrote, and goes through the contents API, so the commit is the token's identity. An open pull
 request from `branch` is the action's own when every one of its commits carries the trailer and the
-file on the branch is the blob the last one names. Then a newer refresh is committed **on top**,
-and the contents API refuses the commit if the file changed after it was read; one that already
-proposes the same file is left as it is (`up-to-date`). Any other open pull request from the
-branch (a commit without the trailer, an amended file, another base, more than one) is never
-touched (`left-alone`, with a warning). Only a branch with no open pull request is reset, to the
-checked-out commit. `branch` may be neither the base nor the default branch.
+file on the branch is the blob the last one names. Then a newer refresh is committed **on top**, and
+the contents API refuses the commit if the file changed after it was read; one that already proposes
+the same file gets no commit (`up-to-date`). The action writes only its own section of the
+description, between `<!-- trivyignore-refresh:start -->` and `<!-- trivyignore-refresh:end -->`,
+and only when that section changes: notes written outside it are kept. Any other open pull request
+from the branch (a commit without the trailer, an amended file, another base, more than one) is
+never touched (`left-alone`, with a warning). Only a branch with no open pull request is reset, to
+the checked-out commit. `branch` may be neither the base nor the default branch.
 
 The check step copies the ignore file into `RUNNER_TEMP`, and the refresh reads that copy, so
 nothing written into the checkout afterwards (setup-trivy's installer works there) can change it;

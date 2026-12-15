@@ -234,8 +234,16 @@ trailer="Trivyignore-Refresh-Blob: ${new_blob}"
 {
 	cat "${summary}"
 	echo
-	echo "Opened by the scheduled scan's trivyignore-refresh (leinardi/gh-composite-actions). Its next run commits on top of this branch while only its own commits are here; a commit of anyone else's stops it from touching the pull request."
-} >"${work}/body.md"
+	echo "Opened by the scheduled scan's trivyignore-refresh (leinardi/gh-composite-actions). Its next run commits on top of this branch while only its own commits are here; a commit of anyone else's stops it from touching the pull request. It rewrites only this section of the description."
+} >"${work}/section.md"
+# describe CURRENT: the description to send, in body.md: CURRENT with its generated section
+# replaced; returns 1 when that changes nothing.
+describe() {
+	printf '%s' "$1" >"${work}/current.md"
+	"${python}" "${here}/refresh.py" body "${work}/current.md" "${work}/section.md" "${work}/body.md" ||
+		fail "Could not compose the pull request description. Nothing more was changed."
+	! cmp -s "${work}/current.md" "${work}/body.md"
+}
 
 pulls="$(api "repos/${REPOSITORY}/pulls?state=open&head=${owner}:${branch}&per_page=100")" ||
 	fail "Could not list the open pull requests from ${branch}. Nothing was changed."
@@ -267,10 +275,14 @@ elif ((count == 1)); then
 		fail "Could not read ${ignorefile} on ${branch}. Nothing was changed."
 	[[ ${last} != foreign && ${last} == "${current}" ]] ||
 		left_alone "Pull request #${number} on ${branch} has commits this action did not make."
+	current_body="$(jq -r '.[0].body // ""' <<<"${pulls}")"
 	if [[ ${current} == "${new_blob}" ]]; then
-		# The file is there; its description may not be, if an earlier run failed after the commit.
-		api -X PATCH "repos/${REPOSITORY}/pulls/${number}" -F body=@"${work}/body.md" >/dev/null ||
-			fail "Pull request #${number} already proposes this file, but its description could not be updated."
+		# The file is there; its generated section may not be, if an earlier run failed after the
+		# commit. Only that section is written, and only when it differs.
+		if describe "${current_body}"; then
+			api -X PATCH "repos/${REPOSITORY}/pulls/${number}" -F body=@"${work}/body.md" >/dev/null ||
+				fail "Pull request #${number} already proposes this file, but its description could not be updated."
+		fi
 		echo "Pull request #${number} already proposes this file."
 		output "result=up-to-date"
 		output "pr-number=${number}"
@@ -296,11 +308,14 @@ api -X PUT "repos/${REPOSITORY}/contents/${ignorefile}" --input "${work}/put.jso
 	fail "Could not commit ${ignorefile} to ${branch} (it may have changed since it was read). No pull request was opened or changed."
 
 if [[ -n ${number} ]]; then
-	api -X PATCH "repos/${REPOSITORY}/pulls/${number}" -F body=@"${work}/body.md" >/dev/null ||
-		fail "Committed to ${branch}, but could not update pull request #${number}'s description."
+	if describe "${current_body}"; then
+		api -X PATCH "repos/${REPOSITORY}/pulls/${number}" -F body=@"${work}/body.md" >/dev/null ||
+			fail "Committed to ${branch}, but could not update pull request #${number}'s description."
+	fi
 	echo "Updated pull request #${number}."
 	output "result=updated"
 else
+	describe "" || true
 	number="$(api -X POST "repos/${REPOSITORY}/pulls" -f title="${title}" -f head="${branch}" -f base="${base}" \
 		-F body=@"${work}/body.md" --jq .number)" ||
 		fail "Committed to ${branch}, but could not open the pull request."

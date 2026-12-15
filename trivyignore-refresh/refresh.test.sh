@@ -71,7 +71,12 @@ while [[ $# -gt 0 ]]; do
 	-H) shift 2 ;;
 	-X) method="$2"; shift 2 ;;
 	--jq) jq_filter="$2"; shift 2 ;;
-	-f | -F | --input) args+=("$1 $2"); shift 2 ;;
+	-F)
+		[[ $2 != body=@* ]] || cp "${2#body=@}" "${STUB_DIR}/last-body"
+		args+=("$1 $2")
+		shift 2
+		;;
+	-f | --input) args+=("$1 $2"); shift 2 ;;
 	*) path="$1"; shift ;;
 	esac
 done
@@ -360,11 +365,34 @@ expect_file "the expiry value changes, not a date in the anchor's name" 'vulnera
     expired_at: &d2026-12-20 2027-01-14'
 report image "CVE-1|usr/bin/a||pkg:golang/x@1"
 run run
-if grep -qF "Not covered by any entry" <<<"${out}"; then
+expect "a finding matching both path and purl refreshes" 0 "result=dry-run"
+if [[ ${status} -ne 0 ]] || grep -qF "Not covered by any entry" <<<"${out}"; then
 	fail_case "a finding matching both path and purl is covered: ${out}"
 else
 	pass "a finding matching both path and purl is covered"
 fi
+
+printf 'vulnerabilities:\n  - id: CVE-1\n    statement: s\n    expired_at: &d 2026-12-20\n  - id: CVE-2\n    statement: *d\n    expired_at: 2027-06-01\n' >"${work}/shared.yaml"
+report image "CVE-1|x|" "CVE-2|x|"
+repo "${work}/shared.yaml"
+run run
+expect "an expiry shared through an anchor is refused" 1 "the expiry is shared through"
+
+printf 'vulnerabilities:\n  - id: CVE-1\n    paths:\n      - usr/bin/a\n    statement: s\n    expired_at: 2026-12-20\n  - id: CVE-1\n    paths:\n      - usr/bin/b\n    statement: s\n    expired_at: 2027-06-01\n' >"${work}/twice.yaml"
+report image "CVE-1|usr/bin/a|" "CVE-1|usr/bin/b|"
+repo "${work}/twice.yaml"
+run run
+expect_file "only the due one of two entries with one id is extended" 'vulnerabilities:
+  - id: CVE-1
+    paths:
+      - usr/bin/a
+    statement: s
+    expired_at: 2027-01-14
+  - id: CVE-1
+    paths:
+      - usr/bin/b
+    statement: s
+    expired_at: 2027-06-01'
 
 report image
 repo "${work}/basic.yaml"
@@ -417,17 +445,28 @@ else
 fi
 
 own="1111111111111111111111111111111111111111"
-answer GET "repos/acme/app/pulls?state=open&head=acme:trivyignore-refresh&per_page=100" '[{"number": 7, "base": {"ref": "main"}}]'
+answer GET "repos/acme/app/pulls?state=open&head=acme:trivyignore-refresh&per_page=100" '[{"number": 7, "base": {"ref": "main"}, "body": "Reviewer note.\n\n<!-- trivyignore-refresh:start -->\nold account\n<!-- trivyignore-refresh:end -->\n\nAnother note."}]'
 answer GET "repos/acme/app/pulls/7/commits?per_page=100" "[{\"commit\": {\"message\": \"chore: x\\n\\nTrivyignore-Refresh-Blob: ${new_blob}\"}}]"
 answer GET "repos/acme/app/contents/.trivyignore.yaml?ref=trivyignore-refresh" "{\"sha\": \"${new_blob}\"}"
 answer PATCH "repos/acme/app/pulls/7" '{}'
 run run DRY_RUN=false
 expect "an open pull request with this file is left" 0 "result=up-to-date"
-if grep -q "^PATCH repos/acme/app/pulls/7" "${work}/calls" && ! grep -qE "^(PUT|POST)" "${work}/calls"; then
-	pass "its description is refreshed, with no new commit"
+if grep -q "^PATCH repos/acme/app/pulls/7" "${work}/calls" && ! grep -qE "^(PUT|POST)" "${work}/calls" &&
+	grep -q "^Reviewer note.$" "${work}/last-body" && grep -q "^Another note.$" "${work}/last-body" &&
+	grep -q "^Entries due" "${work}/last-body" && ! grep -q "old account" "${work}/last-body"; then
+	pass "its generated section is refreshed, notes kept, with no new commit"
 else
-	fail_case "its description is refreshed, with no new commit: $(cat "${work}/calls")"
+	fail_case "its generated section is refreshed, notes kept, with no new commit: $(cat "${work}/calls" "${work}/last-body")"
 fi
+cp "${work}/last-body" "${work}/refreshed-body"
+answer GET "repos/acme/app/pulls?state=open&head=acme:trivyignore-refresh&per_page=100" "$(jq -n --rawfile body "${work}/refreshed-body" '[{number: 7, base: {ref: "main"}, body: $body}]')"
+run run DRY_RUN=false
+if grep -qE "^(PATCH|PUT|POST)" "${work}/calls"; then
+	fail_case "an up-to-date description is not written again: $(cat "${work}/calls")"
+else
+	pass "an up-to-date description is not written again"
+fi
+answer GET "repos/acme/app/pulls?state=open&head=acme:trivyignore-refresh&per_page=100" '[{"number": 7, "base": {"ref": "main"}}]'
 
 answer GET "repos/acme/app/pulls/7/commits?per_page=100" "[{\"commit\": {\"message\": \"chore: x\\n\\nTrivyignore-Refresh-Blob: ${own}\"}}]"
 answer GET "repos/acme/app/contents/.trivyignore.yaml?ref=trivyignore-refresh" "{\"sha\": \"${own}\"}"
