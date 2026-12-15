@@ -289,6 +289,7 @@ for bad in 'vulnerabilities:\n  unexpected: value\n' \
 	'vulnerabilities:\n  - id: CVE-1\n    statement: &p usr/bin/a\n    expired_at: 2027-01-01\n  - id: CVE-2\n    paths: *p\n    expired_at: 2027-01-01\n' \
 	'vulnerabilities:\n  - id: CVE-1\n    statement: &p pkg:golang/x@1\n    expired_at: 2027-01-01\n  - id: CVE-2\n    purls: *p\n    expired_at: 2027-01-01\n' \
 	'vulnerabilities:\n  - id: CVE-1\n    paths: ""\n    expired_at: 2027-01-01\n' \
+	'vulnerabilities:\n  - id: CVE-1\n    statement: &why first\n    expired_at: 2027-01-01\n  - id: CVE-2\n    statement: &why second\n    expired_at: 2027-01-01\n' \
 	'vulnerabilities:\n  - id: CVE-1\n    purls:\n    expired_at: 2027-01-01\n'; do
 	printf '%b' "${bad}" >"${work}/bad.yaml"
 	repo "${work}/bad.yaml"

@@ -198,6 +198,17 @@ def parse(text):
             end += 1
         entries.extend(parse_section(lines, key, index, end))
         index = end
+    # One definition per anchor name: an alias then binds the only definition, so moving a
+    # dropped entry's anchor can never rewrite an alias that binds another one.
+    seen_anchors = {}
+    for entry in entries:
+        for field in entry.fields.values():
+            if field.anchor is None:
+                continue
+            if field.anchor in seen_anchors:
+                raise Unsafe(f"line {field.start + 1}: anchor &{field.anchor} defined again "
+                             f"(first on line {seen_anchors[field.anchor] + 1})")
+            seen_anchors[field.anchor] = field.start
     # paths and purls are lists, also through an alias: a scalar would match as text.
     for entry in entries:
         for list_key in ("paths", "purls"):
