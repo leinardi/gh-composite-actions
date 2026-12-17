@@ -434,8 +434,8 @@ jobs:
           rules-file: no/such.rules
 
       # Every path is known to the rules, none as a dependency input: deps=false proves the merge
-      # commit was judged. Until the base has the rules, or when the pull request changes them,
-      # everything is true.
+      # commit was judged. Everything is true until the base has the rules, when the pull request
+      # changes them, and when it adds a file they do not know: one at the root without a dot.
       - name: Check both decisions
         env:
           EVENT: ${{ github.event_name }}
@@ -449,6 +449,9 @@ jobs:
           if [[ "${EVENT}" == pull_request ]]; then
             missing="true true true"
             if ! git cat-file -e "HEAD^1:${rules}" || ! git diff --quiet HEAD^1 HEAD -- "${rules}"; then
+              known="true true true"
+            fi
+            if git diff --no-renames --name-only HEAD^1 HEAD | grep -vE '[./]|^(LICENSE|Makefile)$'; then
               known="true true true"
             fi
           fi
