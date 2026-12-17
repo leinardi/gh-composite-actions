@@ -70,7 +70,8 @@ Every caller trusts these actions with its release: a gate that passes when it s
   instead of `&&`, a pipeline without `pipefail`, `|| true` that hides a real error).
 - New targets live in a local `.mk/*.mk` listed in `MK_LOCAL_FILES`, never in the Makefile; a
   fetched `.mk` file edited by hand is lost on the next `make mk-common-update`.
-- A change to `scripts/check-license-headers.sh` must still fail on a file without the header.
+- After a change to `.license-headers.conf`, the `check-license-headers` hook must still fail on a
+  file without the header.
 
 ### Commits and releases
 
