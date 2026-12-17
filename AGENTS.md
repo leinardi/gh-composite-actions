@@ -48,7 +48,7 @@ in the Makefile.
 | `.github/workflows/ci.yaml` | `pre-commit-all`, `script-tests`, one `self-test-*` job per action (`uses: ./<action>` on a real runner), `ci-result` |
 | `.github/workflows/release.yaml` | the **Release** workflow: dispatched, or on a Dependabot merge through gh-reusable-workflows' `dependabot-release`; publishes with `simple-tag-and-release`, which also moves `v1` |
 | `.github/workflows/pre-commit-warmup.yaml` | refreshes the pre-commit cache on `main` and prunes the older entries |
-| `scripts/check-license-headers.sh` | the MIT license-header check |
+| `.license-headers.conf` | which files carry the MIT header, read by the `check-license-headers` hook |
 | `.agents/skills/` | project skills; `.claude/skills` is a symlink to it |
 
 ### Generated or vendored: never hand-edit
@@ -82,11 +82,11 @@ in the Makefile.
 
 ## License headers
 
-The repository is MIT-licensed (`LICENSE`). `scripts/check-license-headers.sh`, run by the
-`check-license-headers` pre-commit hook, fails on any tracked shell or Python script, the Makefile
-or a repo-local `.mk` fragment whose first lines lack the MIT notice with Roberto Leinardi's
-copyright. Never YAML, JSON or Markdown. The make-common files are exempt: they carry make-common's
-own header. A new file takes the year it was first committed.
+The repository is MIT-licensed (`LICENSE`). The `check-license-headers` pre-commit hook, from
+`leinardi/make-common` and configured in `.license-headers.conf`, fails on any tracked shell or
+Python script, the Makefile or a repo-local `.mk` fragment whose first lines lack the MIT notice
+with Roberto Leinardi's copyright. Never YAML, JSON or Markdown. The make-common files are exempt:
+they carry make-common's own header. A new file takes the year it was first committed.
 
 ## Markdown
 
@@ -138,7 +138,7 @@ Run before considering an edit done. `make check` applies to every row.
 | `.pre-commit-config.yaml` | `make check`; a hook that needs a system tool also gets it in `ci.yaml`'s `pre-commit-all` |
 | `Makefile`, the `.mk/*.mk` files in `MK_LOCAL_FILES` | `make check` (checkmake), `make help` |
 | `scripts/bootstrap-mk-common.sh`, the make-common `.mk` files | never by hand: port the change to make-common, then `make mk-common-update` and `make help` |
-| `scripts/check-license-headers.sh` | `make check`; see a file without the header fail it |
+| `.license-headers.conf` | `make check`; see a file without the header fail it |
 | `**/*.md`, `.agents/skills/**` | `make check` (markdownlint); prose wrapped at 100 columns |
 
 ## Project skills
