@@ -1,0 +1,7 @@
+# The rules of CI's own self-test of this action (.github/workflows/ci.yaml): every path of this
+# repository is known, and none is a dependency input.
+code   */*
+code   .*
+code   *.*
+code   LICENSE
+code   Makefile
