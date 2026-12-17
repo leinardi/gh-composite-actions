@@ -1,0 +1,42 @@
+---
+name: CI changes
+description: >-
+  Decides which CI jobs a pull request cannot affect, from the merge commit the run checked out and
+  the rules file of its base commit. Off a pull request nothing is skipped but the dependency
+  audit. Anything it cannot establish makes every output true, so every check runs. Needs a
+  checkout of the merge commit with fetch-depth: 2. Never changes anything.
+
+inputs:
+  rules-file:
+    description: >-
+      The repository path of the rules file, one "<outputs> <glob>" per line, the first match wins.
+      On a pull request it is read from the base commit.
+    required: false
+    default: .github/ci-changes.rules
+
+outputs:
+  code:
+    description: "'false' when no changed path needs the build and test jobs, 'true' otherwise."
+    value: ${{ steps.decide.outputs.code }}
+  deps:
+    description: >-
+      'false' when no changed path is an input of the dependency audit, and off a pull request;
+      'true' otherwise.
+    value: ${{ steps.decide.outputs.deps }}
+  heavy:
+    description: "'false' when no changed path needs the jobs kept for heavier changes, 'true' otherwise."
+    value: ${{ steps.decide.outputs.heavy }}
+
+runs:
+  using: "composite"
+  steps:
+    - name: Decide which jobs the changed paths can affect
+      id: decide
+      shell: bash
+      env:
+        EVENT: ${{ github.event_name }}
+        PR_HEAD: ${{ github.event.pull_request.head.sha }}
+        RULES_FILE: ${{ inputs.rules-file }}
+      run: |
+        set -euo pipefail
+        "${GITHUB_ACTION_PATH}/ci-changes.sh"

@@ -3,7 +3,8 @@
 ## What this is
 
 Composite GitHub Actions shared by the `leinardi/*` repositories (`leinardi/gh-composite-actions/<action>@<sha>`):
-tool setup (`setup-svu`, `setup-shellcheck`, `setup-cargo-deny`, `setup-zigbuild`), release
+tool setup (`setup-svu`, `setup-shellcheck`, `setup-cargo-deny`, `setup-zigbuild`), which CI jobs a
+pull request may skip (`ci-changes`) and the verdict on them (`ci-result`), release
 versioning (`release-version`), the CI-green release gate (`require-ci-green`), the same-run job
 gate (`require-job-success`), release recovery (`release-mode`, `binary-attestation-status`,
 `toolchain-record`, `toolchain-recover`), image checks (`trivy-gate`, `trivyignore-refresh`,

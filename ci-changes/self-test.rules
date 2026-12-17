@@ -1,0 +1,9 @@
+# The rules of CI's own self-test of this action (.github/workflows/ci.yaml). Every file of this
+# repository is known and needs code alone. The deps rule matches none of them: it names the output,
+# which would otherwise stay true.
+deps   no-such-file
+code   */*
+code   .*
+code   *.*
+code   LICENSE
+code   Makefile

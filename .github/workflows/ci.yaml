@@ -407,6 +407,147 @@ jobs:
           sha: ${{ github.event.before }}
           timeout: "30"
 
+  # On the checkout the README asks for. A push must decide from the event alone; a pull request
+  # must be judged from its merge commit, a shallow clone of depth 2, and the second checkout, of the
+  # merge commit alone, must run everything.
+  self-test-ci-changes:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+
+      - name: Decide with this repository's self-test rules
+        id: known
+        uses: ./ci-changes
+        with:
+          rules-file: ci-changes/self-test.rules
+
+      - name: Decide with a rules file the base does not have
+        id: missing
+        uses: ./ci-changes
+        with:
+          rules-file: no/such.rules
+
+      # Every path is known to the rules, none as a dependency input: deps=false proves the merge
+      # commit was judged. Everything is true until the base has the rules, when the pull request
+      # changes them, and when it adds a file they do not know: one at the root without a dot.
+      - name: Check both decisions
+        env:
+          EVENT: ${{ github.event_name }}
+          KNOWN: ${{ steps.known.outputs.code }} ${{ steps.known.outputs.deps }} ${{ steps.known.outputs.heavy }}
+          MISSING: ${{ steps.missing.outputs.code }} ${{ steps.missing.outputs.deps }} ${{ steps.missing.outputs.heavy }}
+        run: |
+          set -euo pipefail
+          rules=ci-changes/self-test.rules
+          known="true false true"
+          missing="true false true"
+          if [[ "${EVENT}" == pull_request ]]; then
+            missing="true true true"
+            if ! git cat-file -e "HEAD^1:${rules}" || ! git diff --quiet HEAD^1 HEAD -- "${rules}"; then
+              known="true true true"
+            fi
+            if git diff --no-renames --name-only HEAD^1 HEAD | grep -vE '[./]|^(LICENSE|Makefile)$'; then
+              known="true true true"
+            fi
+          fi
+          echo "known: ${KNOWN}; missing: ${MISSING}"
+          test "${KNOWN}" = "${known}"
+          test "${MISSING}" = "${missing}"
+
+      - name: Check out the merge commit alone
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+          path: alone
+          persist-credentials: false
+
+      - name: A checkout of depth 1 runs everything on a pull request
+        working-directory: alone
+        env:
+          EVENT: ${{ github.event_name }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+          RULES_FILE: ci-changes/self-test.rules
+        run: |
+          set -euo pipefail
+          GITHUB_OUTPUT="${RUNNER_TEMP}/alone" ci-changes/ci-changes.sh
+          deps=false
+          if [[ "${EVENT}" == pull_request ]]; then deps=true; fi
+          diff "${RUNNER_TEMP}/alone" <(printf 'code=true\ndeps=%s\nheavy=true\n' "${deps}")
+
+  # A skipped job with a real result for ci-result to judge, and one that decides like a changes job.
+  self-test-ci-result-skipped:
+    if: github.event_name == 'never'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+
+    steps:
+      - name: Never run
+        run: exit 1
+
+  self-test-ci-result-changes:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      deps: ${{ steps.decide.outputs.deps }}
+
+    steps:
+      - name: Decide
+        id: decide
+        run: echo "deps=false" >>"${GITHUB_OUTPUT}"
+
+  self-test-ci-result:
+    if: always()
+    needs:
+      - self-test-ci-result-skipped
+      - self-test-ci-result-changes
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: A skip the changes job decided passes
+        uses: ./ci-result
+        with:
+          needs: ${{ toJSON(needs) }}
+          jobs: |
+            self-test-ci-result-changes
+            self-test-ci-result-skipped
+          skips: self-test-ci-result-skipped:deps
+          changes-job: self-test-ci-result-changes
+
+      - name: A skip no rule allows fails
+        id: skipped
+        continue-on-error: true
+        uses: ./ci-result
+        with:
+          needs: ${{ toJSON(needs) }}
+          jobs: self-test-ci-result-changes self-test-ci-result-skipped
+
+      - name: A job missing from needs fails
+        id: missing
+        continue-on-error: true
+        uses: ./ci-result
+        with:
+          needs: ${{ toJSON(needs) }}
+          jobs: self-test-ci-result-changes self-test-ci-result-skipped another
+          skips: self-test-ci-result-skipped:deps
+          changes-job: self-test-ci-result-changes
+
+      - name: Check that both negatives failed
+        env:
+          SKIPPED: ${{ steps.skipped.outcome }}
+          MISSING: ${{ steps.missing.outcome }}
+        run: test "${SKIPPED} ${MISSING}" = "failure failure"
+
   # The job self-test-require-job-success waits for: it only has to succeed, beside it in the same
   # run. Not needed by ci-result: the self-test fails when it does not.
   self-test-require-job-success-target:
@@ -814,6 +955,8 @@ jobs:
       - pre-commit-all
       - conventional-commits
       - script-tests
+      - self-test-ci-changes
+      - self-test-ci-result
       - self-test-setup-svu
       - self-test-release-version
       - self-test-prune-caches

@@ -1,0 +1,41 @@
+---
+name: CI result
+description: >-
+  The verdict of the one required CI check: fails unless every needed job succeeded, or was skipped
+  for a reason the run allows. Also fails when a job it expects is missing from needs, or a needed
+  job is one it does not expect. Run it from a job with if: always(); it needs no checkout. Never
+  changes anything.
+
+inputs:
+  needs:
+    description: The needs context of the calling job, as toJSON(needs).
+    required: true
+  jobs:
+    description: Every job the calling job must need, separated by spaces or line breaks.
+    required: true
+  skips:
+    description: >-
+      The skips to accept, as <job>[,<job>...]:<condition> rules separated by spaces or line breaks.
+      The conditions are code and heavy (a pull request whose changes job decided exactly false),
+      deps (the same, on any event) and non-pr (any event but a pull request).
+    required: false
+    default: ""
+  changes-job:
+    description: The job whose code, deps and heavy outputs decide the skips.
+    required: false
+    default: changes
+
+runs:
+  using: "composite"
+  steps:
+    - name: Check the needed jobs
+      shell: bash
+      env:
+        NEEDS: ${{ inputs.needs }}
+        EVENT: ${{ github.event_name }}
+        JOBS: ${{ inputs.jobs }}
+        SKIPS: ${{ inputs.skips }}
+        CHANGES_JOB: ${{ inputs.changes-job }}
+      run: |
+        set -euo pipefail
+        "${GITHUB_ACTION_PATH}/ci-result.sh"
