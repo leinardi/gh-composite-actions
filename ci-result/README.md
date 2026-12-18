@@ -9,7 +9,9 @@ plain `needs:` is not a gate.
 
 - **The needed jobs are not the expected ones.** `needs` must hold a result for exactly the jobs of
   `jobs`. A gate dropped from the caller's `needs` could otherwise fail without failing this check.
-- **A job that did not succeed:** `failure`, `cancelled`, or `skipped` with no rule that allows it.
+- **A job that did not succeed:** `failure`, `cancelled`, `skipped` with no rule that allows it, or
+  any other result, such as the `abandoned` GitHub reports for a job no runner picked up. A job with
+  no result at all fails as a missing job.
 - **Inputs that cannot be right:** an empty `jobs`, a job named twice, a rule for a job that `jobs`
   does not name, a rule for the changes job, an unknown condition.
 

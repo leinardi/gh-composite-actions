@@ -143,7 +143,10 @@ done
 check "a needed job that jobs does not name" fail "${pr}" \
 	"$(needs true true true | jq -c '.another = {result: "success", outputs: {}}')" "another: needed, but not one of jobs"
 check "a job with no result" fail "${pr}" "$(needs true true true | jq -c 'del(.rust.result)')" "rust: no result"
-check "a job with a result GitHub does not give" fail "${pr}" "$(needs true true true rust=SUCCESS)" "rust: no result"
+# Any other result is a job that did not succeed, named with its result: GitHub reports "abandoned"
+# for a job no runner picked up, and a spelling it never gives must not pass either.
+check "a job GitHub abandoned" fail "${pr}" "$(needs true true true rust=abandoned)" "rust: abandoned"
+check "a job with a result GitHub does not give" fail "${pr}" "$(needs true true true rust=SUCCESS)" "rust: SUCCESS"
 check "no needs" fail "${pr}" ""
 check "empty needs" fail "${pr}" "{}"
 check "needs that are an array" fail "${pr}" "[]"
