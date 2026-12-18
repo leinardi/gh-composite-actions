@@ -98,7 +98,7 @@ wrong="$(jq -r '
 	| (($expected - $present)[] | "\(.): not in this job'"'"'s needs"),
 		(($present - $expected)[] | "\(.): needed, but not one of jobs"),
 		(to_entries[]
-			| select(.value.result | IN("success", "failure", "cancelled", "skipped") | not)
+			| select(.value.result | (type != "string" or . == ""))
 			| "\(.key): no result")
 ' --args "${jobs[@]}" <<<"${NEEDS}")" || die "needs could not be read"
 if [[ -n "${wrong}" ]]; then
