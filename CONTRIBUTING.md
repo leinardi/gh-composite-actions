@@ -43,6 +43,9 @@ Pull requests are merged with merge commits; squash and rebase merging are disab
 therefore lands on `main` as it is, so each one needs a correct type, not just the pull request as a
 whole.
 
+An automatic reviewer comments on pull requests. On one from a fork, a maintainer starts it. If one
+of its findings is wrong, say why in its conversation.
+
 ## Releasing
 
 Dispatch the **Release** workflow from `main`. Leave the version empty to derive it from the

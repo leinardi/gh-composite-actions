@@ -17,7 +17,7 @@ The reusable workflows that call these actions live in
 | [`setup-svu`](setup-svu/README.md) | Installs svu from its release archive, checked against a pinned SHA-256 (Linux X64 and ARM64) | none |
 | [`release-version`](release-version/README.md) | Resolves and validates the next release version and tag: explicit or derived by svu, strict `<prefix>X.Y.Z`, higher than every release, optional floor | `contents: read` |
 | [`ci-changes`](ci-changes/README.md) | Decides which CI jobs a pull request cannot affect, from the merge commit checked out and the base commit's rules file; anything it cannot establish runs everything | `contents: read` |
-| [`ci-result`](ci-result/README.md) | The verdict of the one required check: fails unless exactly the expected jobs ran and each succeeded, or was skipped for an allowed reason | none |
+| [`ci-result`](ci-result/README.md) | The verdict of the one required check of CI: fails unless exactly the expected jobs ran and each succeeded, or was skipped for an allowed reason | none |
 | [`require-ci-green`](require-ci-green/README.md) | Waits until `ci.yaml`'s `ci-result` job passed on one exact commit, for an accepted event and branch, in the newest attempt; fails closed otherwise | `actions: read` |
 | [`require-job-success`](require-job-success/README.md) | Waits until one job of the current workflow run passed in the current attempt (an earlier attempt's pass never counts); fails closed otherwise | `actions: read` |
 | [`release-mode`](release-mode/README.md) | Decides whether a release run is fresh, publishes, reuses or stops, per binary and platform, after verifying everything already published | `contents: read` (+ `packages: read`, `attestations: read` on private repositories) |

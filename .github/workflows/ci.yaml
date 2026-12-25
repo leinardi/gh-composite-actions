@@ -1,7 +1,7 @@
 name: CI
 
 # The authoritative checks run on every pull request and every push to main; the reviewdog jobs only
-# annotate pull requests. ci-result is the one check the branch ruleset requires.
+# annotate pull requests. ci-result is the one check of CI that the branch ruleset requires.
 on:
   pull_request:
   push:
