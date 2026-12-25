@@ -29,7 +29,8 @@ stated intent (`git log --oneline` for the range): the change is checked against
 ### Workflows
 
 - Every action and reusable workflow is pinned by full commit SHA, with the version in a
-  trailing comment that matches the SHA. A tag or branch ref is a finding.
+  trailing comment that matches the SHA. A tag or branch ref is a finding,
+  except `ai-code-review` at `@v1` in `ai-review.yaml`, the maintainer's own.
 - Top-level `permissions: contents: read`; a job that needs more says so on the job, and no
   more than it uses. A write permission on a job that runs pull-request code is **critical**.
 - No `${{ }}` expression inlined in a `run:` script or a `github-script` body: it goes through
@@ -37,10 +38,10 @@ stated intent (`git log --oneline` for the range): the change is checked against
   script injection, **critical**.
 - A job gated on `github.event_name == 'pull_request'` must not be a required check that other
   events need to report.
-- `ci-result` is the one required check. A gating job missing from its `needs` gates nothing; a
-  result other than `success` may pass it only for `conventional-commits`, skipped off pull
-  requests. `pre-commit-all` installs every tool its hooks need, and its `SKIP` lists only hooks a
-  dedicated job runs.
+- `ci-result` is the one required check of CI. A gating job missing from its `needs` gates
+  nothing; a result other than `success` may pass it only for `conventional-commits`, skipped off
+  pull requests. `pre-commit-all` installs every tool its hooks need, and its `SKIP` lists only
+  hooks a dedicated job runs.
 - A release or other writing workflow refuses to run from anything but the default branch.
 - Reason through every trigger a changed workflow has: pull request, push, dispatch, schedule.
 

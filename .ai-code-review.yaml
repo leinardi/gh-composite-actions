@@ -1,0 +1,70 @@
+# yaml-language-server: $schema=https://raw.githubusercontent.com/leinardi/ai-code-review/v1/schema/settings.schema.json
+#
+# How https://github.com/leinardi/ai-code-review reviews the pull requests here. Only the version on
+# main counts. AGENTS.md ("Pull request reviews") says how to work with it.
+
+# gh-leinardi-iac requires the check this reports, so switching it off here blocks every merge.
+approve: true
+
+guidance:
+  - .agents/skills/adversarial-review/SKILL.md
+  - AGENTS.md
+
+instructions:
+  - text: |
+      CI runs the gates, so do not report missing evidence that they were run.
+  - text: |
+      These files are copies from make-common, where a change to them is made and reviewed. Report
+      only an edit that does not come from there, or what would break this repository.
+    paths:
+      - .mk/.mk-common-version
+      - .mk/help.mk
+      - .mk/password.mk
+      - .mk/pre-commit.mk
+      - scripts/bootstrap-mk-common.sh
+  - text: |
+      These Dockerfiles are input for the check's tests: unpinned images, unverified downloads and
+      made-up digests in them are deliberate. Judge a change to them against the findings that
+      check-pinned-bases.test.sh expects.
+    paths:
+      - check-pinned-bases/fixtures/**
+
+# Not written here: the fixtures that are byte for byte a caller's Dockerfile. The other fixtures are
+# written or edited by hand (BitGauge's copies have another license header, the *.pinned* variants
+# have made-up digests), so they are reviewed.
+exclude:
+  - check-pinned-bases/fixtures/awtrix-controller.Dockerfile
+  - check-pinned-bases/fixtures/herdquay.Dockerfile
+  - check-pinned-bases/fixtures/swarm-rootless-docker.Dockerfile
+
+skip:
+  titles: [WIP]
+
+related:
+  - repo: leinardi/bitgauge
+    why: >-
+      A typical caller that uses nearly every action here, for a binary and image release, its gates,
+      scans and caches. Look there when an input, output, default or permission of an action changes.
+    clone: on-demand
+  - repo: leinardi/cautes
+    why: >-
+      A typical caller of an application's CI: ci-changes with its rules file, ci-result and
+      setup-cargo-deny. Look there when an input, output or default of these changes.
+    clone: on-demand
+  - repo: leinardi/gh-reusable-workflows
+    why: >-
+      Its release and warm-up workflows are what .github/workflows/ calls, and they call
+      release-version, require-ci-green, setup-svu, setup-cargo-deny and prune-caches, so they reach
+      every repository that calls them. Look there when a pin moves, or when an input, output or
+      default of those actions changes.
+    clone: on-demand
+  - repo: leinardi/gha-pre-commit-reviewdog-actions
+    why: >-
+      The reviewdog and commit message actions that ci.yaml calls, pinned by commit. Look there when
+      that pin moves, or for the inputs of a call.
+    clone: on-demand
+  - repo: leinardi/make-common
+    why: >-
+      The make fragments, the bootstrap script and the check-license-headers hook used here. Look
+      there when these copies, the hook's rev or .license-headers.conf changes.
+    clone: on-demand
